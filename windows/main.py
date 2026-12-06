@@ -1,0 +1,529 @@
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+import cv2
+import mss
+import numpy as np
+import tkinter as tk
+from tkinter import ttk
+from pynput import keyboard, mouse
+
+APP_DIR = Path(__file__).resolve().parent
+LOG_PATH = APP_DIR / "fisch_multi_rod.log"
+logging.basicConfig(filename=LOG_PATH, level=logging.INFO,
+                    format="%(asctime)s [%(levelname)s] %(message)s")
+
+CAST_HOLD_SECONDS = 0.85
+FRAME_DELAY_SECONDS = 0.025
+MARKER_LOST_RELEASE_SECONDS = 0.38
+REEL_END_SECONDS = 3.2
+RECAST_PAUSE_SECONDS = 1.0
+MAX_PREDICTION_SECONDS = 0.18
+
+# Polaris Serenade is the only rod preset pre-filled here. Other rods use
+# live screen geometry and conservative defaults until their stats are checked.
+ROD_PROFILES = {
+    "Polaris Serenade": {"control": 0.40, "resilience": 40, "verified": True},
+    "Auto / Other Rod": {"control": None, "resilience": None, "verified": False},
+    "Custom Calibration": {"control": None, "resilience": None, "verified": False},
+}
+
+
+@dataclass
+class Detection:
+    fish_x: Optional[float]
+    zone_left: float
+    zone_right: float
+    confidence: float
+
+    @property
+    def center(self) -> float:
+        return (self.zone_left + self.zone_right) / 2.0
+
+    @property
+    def width(self) -> float:
+        return self.zone_right - self.zone_left
+
+
+class ReelDetector:
+    """Detect reel zone and fish marker from ordinary desktop screen pixels."""
+
+    @staticmethod
+    def runs(indices: np.ndarray) -> list[tuple[int, int]]:
+        if len(indices) == 0:
+            return []
+        result: list[tuple[int, int]] = []
+        start = previous = int(indices[0])
+        for raw in indices[1:]:
+            value = int(raw)
+            if value > previous + 1:
+                result.append((start, previous))
+                start = value
+            previous = value
+        result.append((start, previous))
+        return result
+
+    def detect(self, bgra: np.ndarray) -> Optional[Detection]:
+        if bgra is None or bgra.size == 0:
+            return None
+        bgr = cv2.cvtColor(bgra, cv2.COLOR_BGRA2BGR)
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+        h, w = hsv.shape[:2]
+        if w < 300 or h < 45:
+            return None
+
+        broad = cv2.inRange(hsv, np.array([36, 65, 85], np.uint8),
+                            np.array([112, 255, 255], np.uint8))
+        broad = cv2.medianBlur(broad, 3)
+        row_counts = np.count_nonzero(broad, axis=1)
+        max_row = int(row_counts.max())
+        if max_row < max(45, int(w * 0.12)):
+            return None
+
+        candidate_rows = np.where(row_counts >= max(28, int(max_row * 0.48)))[0]
+        bands = [r for r in self.runs(candidate_rows)
+                 if 7 <= (r[1] - r[0] + 1) <= min(52, int(h * 0.60))]
+        if not bands:
+            return None
+        y0, y1 = max(bands, key=lambda r: int(row_counts[r[0]:r[1] + 1].sum()))
+        band_h = y1 - y0 + 1
+
+        band = broad[y0:y1 + 1, :]
+        col_counts = np.count_nonzero(band, axis=0).astype(np.float32)
+        smoothed = np.convolve(col_counts, np.ones(9, np.float32) / 9.0, mode="same")
+        active = np.where(smoothed >= max(2.5, band_h * 0.28))[0]
+        zones = [r for r in self.runs(active)
+                 if int(w * 0.16) <= (r[1] - r[0] + 1) <= int(w * 0.94)]
+        if not zones:
+            return None
+        zx0, zx1 = max(zones, key=lambda r: r[1] - r[0] + 1)
+        if zx1 <= zx0:
+            return None
+
+        marker = cv2.inRange(hsv, np.array([70, 95, 115], np.uint8),
+                             np.array([112, 255, 255], np.uint8))
+        scores = np.zeros(w, np.float32)
+        for outside in (marker[:y0, :], marker[y1 + 1:, :]):
+            if outside.shape[0] >= 5:
+                kh = min(11, outside.shape[0])
+                if kh % 2 == 0:
+                    kh -= 1
+                opened = cv2.morphologyEx(outside, cv2.MORPH_OPEN,
+                                          np.ones((max(3, kh), 1), np.uint8))
+                scores += np.count_nonzero(opened, axis=0).astype(np.float32)
+
+        pad = max(5, int(w * 0.02))
+        scores[:pad] = 0
+        scores[w - pad:] = 0
+        zone_confidence = min(
+            1.0,
+            0.55 * float(np.mean(smoothed[zx0:zx1 + 1])) / max(1.0, band_h) + 0.25
+        )
+        if float(scores.max()) < 3.0:
+            return Detection(None, float(zx0), float(zx1), zone_confidence)
+        scores = np.convolve(scores, np.array([0.18, 0.64, 0.18], np.float32), mode="same")
+        fish_x = int(np.argmax(scores))
+        peak = float(scores[fish_x])
+        peak_cols = np.where(scores >= peak * 0.45)[0]
+        peak_runs = [r for r in self.runs(peak_cols) if r[0] <= fish_x <= r[1]]
+        if not peak_runs or peak_runs[0][1] - peak_runs[0][0] + 1 > 14:
+            return Detection(None, float(zx0), float(zx1), zone_confidence)
+
+        confidence = min(1.0, 0.55 * float(np.mean(smoothed[zx0:zx1 + 1])) / max(1.0, band_h)
+                         + 0.45 * peak / 18.0)
+        if confidence < 0.12:
+            return Detection(None, float(zx0), float(zx1), zone_confidence)
+        return Detection(float(fish_x), float(zx0), float(zx1), confidence)
+
+
+class FischAutoApp:
+    def __init__(self) -> None:
+        self.root = tk.Tk()
+        self.root.title("Fisch Multi-Rod Adaptive")
+        self.root.geometry("500x490")
+        self.root.resizable(False, False)
+        self.root.configure(bg="#f5f7fb")
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+        self.detector = ReelDetector()
+        self.rod_var = tk.StringVar(value="Polaris Serenade")
+        self.current_profile = dict(ROD_PROFILES["Polaris Serenade"])
+        self.mouse = mouse.Controller()
+        self.events: queue.Queue[str] = queue.Queue()
+        self.messages: queue.Queue[tuple[str, str]] = queue.Queue()
+        self.stop_event = threading.Event()
+        self.worker: Optional[threading.Thread] = None
+        self.running = False
+        self.paused = False
+        self.cast_count = 0
+        self.reel_count = 0
+        self.button_down = False
+        self.phase = "IDLE"
+
+        self.listener = keyboard.GlobalHotKeys({
+            "<f8>": lambda: self.events.put("pause"),
+            "<f9>": lambda: self.events.put("stop"),
+        })
+        self.listener.start()
+        self.build_ui()
+        self.root.after(100, self.poll)
+
+    def build_ui(self) -> None:
+        tk.Label(self.root, text="FISCH MULTI-ROD", font=("Segoe UI", 21, "bold"),
+                 bg="#f5f7fb", fg="#111827").pack(pady=(18, 0))
+        tk.Label(self.root, text="Auto Cast + Adaptive Reel | Screen-based",
+                 font=("Segoe UI", 10), bg="#f5f7fb", fg="#596273").pack(pady=(2, 10))
+
+        profile_row = tk.Frame(self.root, bg="#f5f7fb")
+        profile_row.pack(fill="x", padx=22, pady=(0, 3))
+        tk.Label(profile_row, text="MODE ROD", font=("Segoe UI", 10, "bold"),
+                 bg="#f5f7fb", fg="#334155").pack(side="left")
+        self.profile_box = ttk.Combobox(
+            profile_row, textvariable=self.rod_var,
+            values=list(ROD_PROFILES.keys()), state="readonly", width=25
+        )
+        self.profile_box.pack(side="right")
+        self.profile_box.bind("<<ComboboxSelected>>", self.on_profile_change)
+        self.profile_note = tk.Label(self.root, text="", font=("Segoe UI", 8),
+                                     bg="#f5f7fb", fg="#64748b")
+        self.profile_note.pack(pady=(0, 8))
+        self.on_profile_change()
+
+        self.status = tk.Label(self.root, text="SIAP — buka Fisch dan equip rod dulu",
+                               font=("Segoe UI", 11, "bold"), bg="white", fg="#334155",
+                               relief="solid", bd=1, padx=10, pady=13, wraplength=420)
+        self.status.pack(fill="x", padx=22, pady=(0, 12))
+
+        self.start_btn = tk.Button(self.root, text="MULAI AUTO CAST + REEL",
+                                   font=("Segoe UI", 13, "bold"), bg="#2563eb", fg="white",
+                                   activebackground="#1d4ed8", activeforeground="white",
+                                   relief="flat", height=2, command=self.start)
+        self.start_btn.pack(fill="x", padx=22, pady=5)
+        self.pause_btn = tk.Button(self.root, text="JEDA / LANJUT (F8)",
+                                   font=("Segoe UI", 10, "bold"), bg="#e2e8f0", fg="#111827",
+                                   relief="flat", height=2, command=self.toggle_pause, state="disabled")
+        self.pause_btn.pack(fill="x", padx=22, pady=5)
+        self.stop_btn = tk.Button(self.root, text="STOP SEKARANG (F9)",
+                                  font=("Segoe UI", 10, "bold"), bg="#fee2e2", fg="#991b1b",
+                                  relief="flat", height=2, command=self.stop, state="disabled")
+        self.stop_btn.pack(fill="x", padx=22, pady=5)
+
+        stats = tk.Frame(self.root, bg="#f5f7fb")
+        stats.pack(fill="x", padx=24, pady=(10, 2))
+        self.cast_label = tk.Label(stats, text="Cast: 0", font=("Segoe UI", 10, "bold"),
+                                   bg="#f5f7fb", fg="#334155")
+        self.cast_label.pack(side="left")
+        self.reel_label = tk.Label(stats, text="Reel selesai: 0", font=("Segoe UI", 10, "bold"),
+                                   bg="#f5f7fb", fg="#334155")
+        self.reel_label.pack(side="right")
+
+        tk.Label(self.root,
+                 text="Pakai: berdiri menghadap air • rod sudah di tangan • Roblox tetap terbuka\n"
+                      "Auto/Other Rod memakai tracking default; profil Polaris adalah titik awal.\n"
+                      "F8 = jeda/lanjut | F9 = stop darurat",
+                 font=("Segoe UI", 9), bg="#f5f7fb", fg="#596273", justify="center").pack(pady=(12, 0))
+
+    def on_profile_change(self, _event=None) -> None:
+        name = self.rod_var.get()
+        self.current_profile = dict(ROD_PROFILES.get(name, ROD_PROFILES["Auto / Other Rod"]))
+        if self.current_profile.get("verified"):
+            self.profile_note.config(text="Control 0.40 • Resilience 40 • preset awal; tracking tetap membaca layar")
+        else:
+            self.profile_note.config(text="Stat rod belum diverifikasi • gunakan deteksi reel langsung")
+
+    def set_status(self, text: str, color: str = "#334155") -> None:
+        self.messages.put((text, color))
+
+    def start(self) -> None:
+        if self.running:
+            return
+        self.stop_event.clear()
+        self.running = True
+        self.paused = False
+        self.phase = "COUNTDOWN"
+        self.start_btn.config(state="disabled")
+        self.profile_box.config(state="disabled")
+        self.pause_btn.config(state="normal", text="JEDA (F8)")
+        self.stop_btn.config(state="normal")
+        self.set_status("Pindah ke jendela Roblox dalam 3 detik…", "#1d4ed8")
+        self.root.iconify()
+        self.worker = threading.Thread(target=self.worker_loop, daemon=True)
+        self.worker.start()
+
+    def toggle_pause(self) -> None:
+        if not self.running:
+            return
+        self.paused = not self.paused
+        if self.paused:
+            self._release()
+            self.pause_btn.config(text="LANJUT (F8)")
+            self.set_status("DIJEDA — tekan F8 atau tombol LANJUT", "#a16207")
+        else:
+            self.pause_btn.config(text="JEDA (F8)")
+            self.set_status("Dilanjutkan — menunggu fase berikutnya", "#15803d")
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        self._release()
+        self.running = False
+        self.paused = False
+        self.phase = "IDLE"
+        self.start_btn.config(state="normal")
+        self.profile_box.config(state="readonly")
+        self.pause_btn.config(state="disabled", text="JEDA / LANJUT (F8)")
+        self.stop_btn.config(state="disabled")
+        self.root.deiconify()
+        self.root.lift()
+        self.set_status("STOP — mouse sudah dilepas", "#991b1b")
+
+    def _release(self) -> None:
+        if self.button_down:
+            try:
+                self.mouse.release(mouse.Button.left)
+            except Exception:
+                pass
+            self.button_down = False
+
+    def _set_hold(self, hold: bool) -> None:
+        if hold and not self.button_down:
+            self.mouse.press(mouse.Button.left)
+            self.button_down = True
+        elif not hold and self.button_down:
+            self.mouse.release(mouse.Button.left)
+            self.button_down = False
+
+    def _cast(self, monitor: dict) -> bool:
+        try:
+            self._release()
+            self.mouse.position = (monitor["left"] + monitor["width"] // 2,
+                                   monitor["top"] + monitor["height"] // 2)
+            self.mouse.press(mouse.Button.left)
+            self.button_down = True
+            if self.stop_event.wait(CAST_HOLD_SECONDS):
+                return False
+            self.mouse.release(mouse.Button.left)
+            self.button_down = False
+            self.cast_count += 1
+            self.messages.put((f"CAST #{self.cast_count} — menunggu ikan…", "#1d4ed8"))
+            return True
+        except Exception:
+            logging.exception("Cast input failed")
+            self.set_status("Input mouse gagal. Pastikan Roblox terbuka di desktop.", "#991b1b")
+            return False
+
+    def _control_reel(self, det: Detection, width: int, now: float,
+                      last_target: Optional[float], last_time: Optional[float],
+                      velocity: float, last_switch: float) -> tuple[Optional[float], Optional[float], float, float]:
+        profile = self.current_profile
+        resilience = profile.get("resilience")
+        control = profile.get("control")
+        resilience_factor = (float(resilience) / 100.0) if resilience is not None else 0.50
+        control_factor = float(control) if control is not None else 0.20
+
+        if last_target is not None and last_time is not None:
+            dt = max(0.008, now - last_time)
+            raw = (det.fish_x - last_target) / dt
+            raw = max(-1800.0, min(1800.0, raw))
+            smoothing = 0.30 + 0.42 * resilience_factor
+            velocity = smoothing * velocity + (1.0 - smoothing) * raw
+
+        lead_seconds = min(MAX_PREDICTION_SECONDS, 0.075 + (1.0 - resilience_factor) * 0.085)
+        predicted = max(0.0, min(float(width - 1), det.fish_x + velocity * lead_seconds))
+        error = predicted - det.center
+        estimated_bar_ratio = max(0.30, min(0.95, 0.30 + control_factor))
+        deadband = max(4.0, min(det.width * 0.11,
+                               det.width * (0.012 + (1.0 - estimated_bar_ratio) * 0.035)))
+        desired: Optional[bool] = None
+        if error > deadband:
+            desired = True
+        elif error < -deadband:
+            desired = False
+        else:
+            desired = self.button_down
+
+        edge = det.width * (0.06 + (1.0 - estimated_bar_ratio) * 0.04)
+        if det.fish_x > det.zone_right - edge:
+            desired = True
+        elif det.fish_x < det.zone_left + edge:
+            desired = False
+
+        min_switch_interval = 0.040 + resilience_factor * 0.035
+        if desired != self.button_down and now - last_switch >= min_switch_interval:
+            self._set_hold(desired)
+            last_switch = now
+        return det.fish_x, now, velocity, last_switch
+
+    def worker_loop(self) -> None:
+        try:
+            for remaining in (3, 2, 1):
+                if self.stop_event.wait(1.0):
+                    return
+                self.set_status(f"Mulai dalam {remaining - 1}… pindah ke Roblox sekarang", "#1d4ed8")
+
+            with mss.mss() as sct:
+                if len(sct.monitors) <= 1:
+                    raise RuntimeError("Monitor desktop tidak ditemukan")
+                mon = sct.monitors[1]
+                screen_w, screen_h = int(mon["width"]), int(mon["height"])
+                cap_top = int(screen_h * 0.60)
+                cap_bottom = int(screen_h * 0.94)
+                capture = {"left": mon["left"], "top": mon["top"] + cap_top,
+                           "width": screen_w, "height": max(80, cap_bottom - cap_top)}
+
+                state = "CAST"
+                state_since = time.monotonic()
+                last_target: Optional[float] = None
+                last_time: Optional[float] = None
+                velocity = 0.0
+                last_seen: Optional[float] = None
+                last_marker_seen: Optional[float] = None
+                last_switch = 0.0
+                last_ui = 0.0
+                last_detail = ""
+
+                while not self.stop_event.is_set():
+                    if self.paused:
+                        self._release()
+                        time.sleep(0.06)
+                        continue
+
+                    now = time.monotonic()
+                    if state == "CAST":
+                        self.phase = "CAST"
+                        if not self._cast(mon):
+                            break
+                        state = "WAIT_BITE"
+                        state_since = time.monotonic()
+                        last_seen = None
+                        last_marker_seen = None
+                        last_target = None
+                        last_time = None
+                        velocity = 0.0
+                        continue
+
+                    det = self.detector.detect(np.array(sct.grab(capture)))
+                    now = time.monotonic()
+
+                    if state == "WAIT_BITE":
+                        self.phase = "WAIT_BITE"
+                        if det is not None:
+                            state = "REEL"
+                            state_since = now
+                            last_seen = now
+                            last_marker_seen = now if det.fish_x is not None else None
+                            last_switch = 0.0
+                            last_target = None
+                            last_time = None
+                            velocity = 0.0
+                            self.set_status("REEL TERDETEKSI — mengikuti indikator ikan", "#15803d")
+                            continue
+                        if now - last_ui >= 2.0:
+                            self.set_status(f"MENUNGGU BITE — {int(now - state_since)} detik", "#1d4ed8")
+                            last_ui = now
+
+                    elif state == "REEL":
+                        self.phase = "REEL"
+                        if det is not None:
+                            last_seen = now
+                            if det.fish_x is not None:
+                                last_marker_seen = now
+                                last_target, last_time, velocity, last_switch = self._control_reel(
+                                    det, screen_w, now, last_target, last_time, velocity, last_switch)
+                                if now - last_ui >= 0.22:
+                                    direction = "HOLD →" if self.button_down else "RELEASE ←"
+                                    detail = f"REEL AKTIF • {direction} • confidence {det.confidence:.2f}"
+                                    if detail != last_detail:
+                                        self.set_status(detail, "#15803d")
+                                        last_detail = detail
+                                    last_ui = now
+                            else:
+                                if last_marker_seen is not None and now - last_marker_seen >= MARKER_LOST_RELEASE_SECONDS:
+                                    self._release()
+                                if now - last_ui >= 1.0:
+                                    self.set_status("REEL terlihat; marker belum terbaca, menunggu", "#a16207")
+                                    last_ui = now
+                        elif last_seen is not None and now - last_seen >= REEL_END_SECONDS:
+                            self._release()
+                            self.reel_count += 1
+                            self.messages.put(("__REEL_COUNT__", ""))
+                            self.set_status("Zona reel hilang stabil; bersiap cast ulang", "#15803d")
+                            state = "RECAST_WAIT"
+                            state_since = now
+                            last_seen = None
+                            last_marker_seen = None
+                        elif last_marker_seen is not None and now - last_marker_seen >= MARKER_LOST_RELEASE_SECONDS:
+                            self._release()
+
+                    elif state == "RECAST_WAIT":
+                        self.phase = "RECAST_WAIT"
+                        if now - state_since >= RECAST_PAUSE_SECONDS:
+                            state = "CAST"
+
+                    elapsed = time.monotonic() - now
+                    time.sleep(max(0.005, FRAME_DELAY_SECONDS - elapsed))
+
+        except Exception as exc:
+            logging.exception("Worker failed: %s", exc)
+            self.set_status(f"ERROR: {exc}", "#991b1b")
+        finally:
+            self._release()
+            self.running = False
+            self.paused = False
+            self.messages.put(("__FINISH__", ""))
+
+    def finish_worker(self) -> None:
+        self.start_btn.config(state="normal")
+        self.profile_box.config(state="readonly")
+        self.pause_btn.config(state="disabled", text="JEDA / LANJUT (F8)")
+        self.stop_btn.config(state="disabled")
+        self.root.deiconify()
+        self.root.lift()
+        if self.phase != "IDLE":
+            self.status.config(text="SELESAI / DIHENTIKAN — siap mulai lagi", fg="#a16207")
+
+    def poll(self) -> None:
+        while True:
+            try:
+                event = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if event == "pause":
+                self.toggle_pause()
+            elif event == "stop":
+                self.stop()
+        while True:
+            try:
+                msg, color = self.messages.get_nowait()
+            except queue.Empty:
+                break
+            if msg == "__REEL_COUNT__":
+                self.reel_label.config(text=f"Reel selesai: {self.reel_count}")
+            elif msg == "__FINISH__":
+                self.finish_worker()
+            else:
+                self.status.config(text=msg, fg=color)
+        self.cast_label.config(text=f"Cast: {self.cast_count}")
+        self.root.after(100, self.poll)
+
+    def close(self) -> None:
+        self.stop_event.set()
+        self._release()
+        try:
+            self.listener.stop()
+        except Exception:
+            pass
+        self.root.destroy()
+
+    def run(self) -> None:
+        self.root.mainloop()
+
+
+if __name__ == "__main__":
+    FischAutoApp().run()
