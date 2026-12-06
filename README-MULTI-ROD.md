@@ -30,6 +30,6 @@ The profile values tune the controller's prediction, smoothing and switching thr
 `android/` contains the implementation plan only, not a working APK. Android needs a separate MediaProjection + Accessibility implementation and device testing. Do not treat the Android folder as an installable app yet.
 
 ## Test status
-The source was checked for Python syntax before upload. It has **not** been tested live in Fisch. Detection may need adjustment for screen resolution, UI scale, display mode, and game updates. No guarantee of catches, streaks, or uninterrupted AFK operation.
+The GitHub branch contents were verified after upload. A full runtime test and live Fisch test have **not** been completed. Detection may need adjustment for screen resolution, UI scale, display mode, and game updates. No guarantee of catches, streaks, or uninterrupted AFK operation.
 
 Use in accordance with Roblox and Fisch rules.
