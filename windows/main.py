@@ -251,6 +251,7 @@ class FischAutoApp:
         self.profile_box["values"] = choices or ["Auto / Other Rod"]
         if self.rod_var.get() not in self.profile_box["values"]:
             self.profile_box.set(self.profile_box["values"][0])
+            self.on_profile_change()
 
     def on_profile_change(self, _event=None) -> None:
         name = self.rod_var.get()
