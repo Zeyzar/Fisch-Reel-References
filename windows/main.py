@@ -27,20 +27,19 @@ REEL_END_SECONDS = 3.2
 RECAST_PAUSE_SECONDS = 1.0
 MAX_PREDICTION_SECONDS = 0.18
 
-# Polaris Serenade is the only rod preset pre-filled here. Other rods use
-# live screen geometry and conservative defaults until their stats are checked.
+from rod_catalog import ROD_NAMES, VERIFIED_STATS
+
+ROD_NAMES = list(dict.fromkeys(ROD_NAMES))
 ROD_PROFILES = {
-    "Polaris Serenade": {"control": 0.40, "resilience": 40, "verified": True},
-    "Chrysalis": {"control": 0.00, "resilience": 100, "verified": True},
-    "Wingripper": {"control": 0.22, "resilience": 22, "verified": True},
-    "Noctone": {"control": 0.25, "resilience": 65, "verified": True},
-    "Axe of Rhoads": {"control": 0.25, "resilience": 65, "verified": True},
-    "Cinderstring": {"control": 0.00, "resilience": 70, "verified": True},
-    "Eardrum Rod": {"control": 0.30, "resilience": 15, "verified": True},
-    "Test Rod": {"control": 0.15, "resilience": 15, "verified": True},
-    "Auto / Other Rod": {"control": None, "resilience": None, "verified": False},
-    "Custom Calibration": {"control": None, "resilience": None, "verified": False},
+    name: {
+        "control": VERIFIED_STATS[name][0] if name in VERIFIED_STATS else None,
+        "resilience": VERIFIED_STATS[name][1] if name in VERIFIED_STATS else None,
+        "verified": name in VERIFIED_STATS,
+    }
+    for name in ROD_NAMES
 }
+ROD_PROFILES["Auto / Other Rod"] = {"control": None, "resilience": None, "verified": False}
+ROD_PROFILES["Custom Calibration"] = {"control": None, "resilience": None, "verified": False}
 
 
 @dataclass
@@ -91,7 +90,7 @@ class ReelDetector:
         broad = cv2.medianBlur(broad, 3)
         row_counts = np.count_nonzero(broad, axis=1)
         max_row = int(row_counts.max())
-        if max_row < max(45, int(w * 0.12)):
+        if max_row < max(18, int(w * 0.035)):
             return None
 
         candidate_rows = np.where(row_counts >= max(28, int(max_row * 0.48)))[0]
@@ -107,7 +106,7 @@ class ReelDetector:
         smoothed = np.convolve(col_counts, np.ones(9, np.float32) / 9.0, mode="same")
         active = np.where(smoothed >= max(2.5, band_h * 0.28))[0]
         zones = [r for r in self.runs(active)
-                 if int(w * 0.16) <= (r[1] - r[0] + 1) <= int(w * 0.94)]
+                 if max(24, int(w * 0.035)) <= (r[1] - r[0] + 1) <= int(w * 0.98)]
         if not zones:
             return None
         zx0, zx1 = max(zones, key=lambda r: r[1] - r[0] + 1)
@@ -161,6 +160,7 @@ class FischAutoApp:
 
         self.detector = ReelDetector()
         self.rod_var = tk.StringVar(value="Polaris Serenade")
+        self.rod_search_var = tk.StringVar()
         self.current_profile = dict(ROD_PROFILES["Polaris Serenade"])
         self.mouse = mouse.Controller()
         self.events: queue.Queue[str] = queue.Queue()
@@ -188,9 +188,17 @@ class FischAutoApp:
         tk.Label(self.root, text="Auto Cast + Adaptive Reel | Screen-based",
                  font=("Segoe UI", 10), bg="#f5f7fb", fg="#596273").pack(pady=(2, 10))
 
+        search_row = tk.Frame(self.root, bg="#f5f7fb")
+        search_row.pack(fill="x", padx=22, pady=(0, 4))
+        tk.Label(search_row, text="CARI ROD", font=("Segoe UI", 9, "bold"),
+                 bg="#f5f7fb", fg="#334155").pack(side="left")
+        self.search_entry = ttk.Entry(search_row, textvariable=self.rod_search_var, width=29)
+        self.search_entry.pack(side="right")
+        self.search_entry.bind("<KeyRelease>", self.filter_rods)
+
         profile_row = tk.Frame(self.root, bg="#f5f7fb")
         profile_row.pack(fill="x", padx=22, pady=(0, 3))
-        tk.Label(profile_row, text="MODE ROD", font=("Segoe UI", 10, "bold"),
+        tk.Label(profile_row, text="PILIH ROD", font=("Segoe UI", 10, "bold"),
                  bg="#f5f7fb", fg="#334155").pack(side="left")
         self.profile_box = ttk.Combobox(
             profile_row, textvariable=self.rod_var,
@@ -237,13 +245,24 @@ class FischAutoApp:
                       "F8 = jeda/lanjut | F9 = stop darurat",
                  font=("Segoe UI", 9), bg="#f5f7fb", fg="#596273", justify="center").pack(pady=(12, 0))
 
+    def filter_rods(self, _event=None) -> None:
+        query = self.rod_search_var.get().strip().casefold()
+        choices = [name for name in ROD_PROFILES if query in name.casefold()]
+        self.profile_box["values"] = choices or ["Auto / Other Rod"]
+        if self.rod_var.get() not in self.profile_box["values"]:
+            self.profile_box.set(self.profile_box["values"][0])
+
     def on_profile_change(self, _event=None) -> None:
         name = self.rod_var.get()
         self.current_profile = dict(ROD_PROFILES.get(name, ROD_PROFILES["Auto / Other Rod"]))
         if self.current_profile.get("verified"):
-            self.profile_note.config(text="Control 0.40 • Resilience 40 • preset awal; tracking tetap membaca layar")
+            control = self.current_profile["control"]
+            resilience = self.current_profile["resilience"]
+            self.profile_note.config(
+                text=f"Wiki stats • Control {control:g} • Resilience {resilience:g} • tracking adaptif"
+            )
         else:
-            self.profile_note.config(text="Stat rod belum diverifikasi • gunakan deteksi reel langsung")
+            self.profile_note.config(text="Stat belum terverifikasi • ukuran bar dibaca langsung dari layar")
 
     def set_status(self, text: str, color: str = "#334155") -> None:
         self.messages.put((text, color))
@@ -341,12 +360,12 @@ class FischAutoApp:
             smoothing = 0.30 + 0.42 * resilience_factor
             velocity = smoothing * velocity + (1.0 - smoothing) * raw
 
-        lead_seconds = min(MAX_PREDICTION_SECONDS, 0.075 + (1.0 - resilience_factor) * 0.085)
+        # Small bars need a much tighter deadband and shorter prediction lead.
+        lead_seconds = min(0.095, 0.035 + (1.0 - resilience_factor) * 0.055)
         predicted = max(0.0, min(float(width - 1), det.fish_x + velocity * lead_seconds))
         error = predicted - det.center
-        estimated_bar_ratio = max(0.30, min(0.95, 0.30 + control_factor))
-        deadband = max(4.0, min(det.width * 0.11,
-                               det.width * (0.012 + (1.0 - estimated_bar_ratio) * 0.035)))
+        observed_bar_ratio = max(0.01, det.width / max(1.0, float(width)))
+        deadband = max(1.8, min(6.0, det.width * (0.018 + observed_bar_ratio * 0.012)))
         desired: Optional[bool] = None
         if error > deadband:
             desired = True
@@ -355,13 +374,13 @@ class FischAutoApp:
         else:
             desired = self.button_down
 
-        edge = det.width * (0.06 + (1.0 - estimated_bar_ratio) * 0.04)
+        edge = max(2.0, det.width * 0.045)
         if det.fish_x > det.zone_right - edge:
             desired = True
         elif det.fish_x < det.zone_left + edge:
             desired = False
 
-        min_switch_interval = 0.040 + resilience_factor * 0.035
+        min_switch_interval = 0.025 + resilience_factor * 0.020
         if desired != self.button_down and now - last_switch >= min_switch_interval:
             self._set_hold(desired)
             last_switch = now
