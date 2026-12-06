@@ -31,6 +31,13 @@ MAX_PREDICTION_SECONDS = 0.18
 # live screen geometry and conservative defaults until their stats are checked.
 ROD_PROFILES = {
     "Polaris Serenade": {"control": 0.40, "resilience": 40, "verified": True},
+    "Chrysalis": {"control": 0.00, "resilience": 100, "verified": True},
+    "Wingripper": {"control": 0.22, "resilience": 22, "verified": True},
+    "Noctone": {"control": 0.25, "resilience": 65, "verified": True},
+    "Axe of Rhoads": {"control": 0.25, "resilience": 65, "verified": True},
+    "Cinderstring": {"control": 0.00, "resilience": 70, "verified": True},
+    "Eardrum Rod": {"control": 0.30, "resilience": 15, "verified": True},
+    "Test Rod": {"control": 0.15, "resilience": 15, "verified": True},
     "Auto / Other Rod": {"control": None, "resilience": None, "verified": False},
     "Custom Calibration": {"control": None, "resilience": None, "verified": False},
 }
