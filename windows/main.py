@@ -29,6 +29,7 @@ RECAST_PAUSE_SECONDS = 1.0
 MAX_PREDICTION_SECONDS = 0.18
 
 from rod_catalog import ROD_NAMES, VERIFIED_STATS
+from passive_tracker import PinionNoteTracker
 
 ROD_NAMES = list(dict.fromkeys(ROD_NAMES))
 ROD_PROFILES = {
@@ -162,6 +163,7 @@ class FischAutoApp:
         self.detector = ReelDetector()
         self.rod_var = tk.StringVar(value="Black Fairy")
         self.rod_search_var = tk.StringVar()
+        self.mode_var = tk.StringVar(value="Normal Reel")
         self.current_profile = dict(ROD_PROFILES.get("Black Fairy", ROD_PROFILES["Auto / Other Rod"]))
         self.mouse = mouse.Controller()
         self.events: queue.Queue[str] = queue.Queue()
@@ -210,6 +212,12 @@ class FischAutoApp:
         self.profile_note = tk.Label(self.root, text="", font=("Segoe UI", 8),
                                      bg="#f5f7fb", fg="#64748b")
         self.profile_note.pack(pady=(0, 8))
+        mode_row = tk.Frame(self.root, bg="#f5f7fb")
+        mode_row.pack(fill="x", padx=22, pady=(0, 8))
+        tk.Label(mode_row, text="MODE", font=("Segoe UI", 10, "bold"), bg="#f5f7fb", fg="#334155").pack(side="left")
+        self.mode_box = ttk.Combobox(mode_row, textvariable=self.mode_var, state="readonly", width=25,
+                                     values=["Normal Reel", "Pinion Aria (Experimental)", "Oppressor (Monitor Only)"])
+        self.mode_box.pack(side="right")
         self.on_profile_change()
 
         self.status = tk.Label(self.root, text="SIAP — buka Fisch dan equip rod dulu",
@@ -278,6 +286,7 @@ class FischAutoApp:
         self.phase = "COUNTDOWN"
         self.start_btn.config(state="disabled")
         self.profile_box.config(state="disabled")
+        self.mode_box.config(state="disabled")
         self.pause_btn.config(state="normal", text="JEDA (F8)")
         self.stop_btn.config(state="normal")
         self.set_status("Pindah ke jendela Roblox dalam 3 detik…", "#1d4ed8")
@@ -305,6 +314,7 @@ class FischAutoApp:
         self.phase = "IDLE"
         self.start_btn.config(state="normal")
         self.profile_box.config(state="readonly")
+        self.mode_box.config(state="readonly")
         self.pause_btn.config(state="disabled", text="JEDA / LANJUT (F8)")
         self.stop_btn.config(state="disabled")
         self.root.deiconify()
@@ -395,6 +405,7 @@ class FischAutoApp:
                 self.set_status(f"Mulai dalam {remaining - 1}… pindah ke Roblox sekarang", "#1d4ed8")
 
             with mss.mss() as sct:
+                note_tracker = PinionNoteTracker()
                 if len(sct.monitors) <= 1:
                     raise RuntimeError("Monitor desktop tidak ditemukan")
                 mon = sct.monitors[1]
@@ -403,6 +414,7 @@ class FischAutoApp:
                 cap_bottom = int(screen_h * 0.94)
                 capture = {"left": mon["left"], "top": mon["top"] + cap_top,
                            "width": screen_w, "height": max(80, cap_bottom - cap_top)}
+                full_capture = {"left": mon["left"], "top": mon["top"], "width": screen_w, "height": screen_h}
 
                 state = "CAST"
                 state_since = time.monotonic()
@@ -436,6 +448,10 @@ class FischAutoApp:
                         continue
 
                     det = self.detector.detect(np.array(sct.grab(capture)))
+                    selected_mode = self.mode_var.get()
+                    note_x = None
+                    if selected_mode == "Pinion Aria (Experimental)" and state == "REEL":
+                        note_x = note_tracker.update(np.array(sct.grab(full_capture)))
                     now = time.monotonic()
 
                     if state == "WAIT_BITE":
@@ -461,11 +477,32 @@ class FischAutoApp:
                             last_seen = now
                             if det.fish_x is not None and det.confidence >= MIN_CONTROL_CONFIDENCE:
                                 last_marker_seen = now
+                                target_det = det
+                                if selected_mode == "Pinion Aria (Experimental)":
+                                    if note_x is not None:
+                                        target_det = Detection(float(note_x), det.zone_left, det.zone_right,
+                                                               min(1.0, max(det.confidence, 0.35)))
+                                    elif note_tracker.resonance:
+                                        self._release()
+                                        if now - last_ui >= 0.5:
+                                            self.set_status("PINION RESONANCE • ikan mengikuti bar; menunggu note berikutnya",
+                                                            "#7c3aed")
+                                            last_ui = now
+                                        continue
                                 last_target, last_time, velocity, last_switch = self._control_reel(
-                                    det, screen_w, now, last_target, last_time, velocity, last_switch)
+                                    target_det, screen_w, now, last_target, last_time, velocity, last_switch)
                                 if now - last_ui >= 0.22:
                                     direction = "HOLD →" if self.button_down else "RELEASE ←"
-                                    detail = f"REEL AKTIF • {direction} • confidence {det.confidence:.2f}"
+                                    if selected_mode == "Pinion Aria (Experimental)":
+                                        target_label = (f"NOTE PRIORITY • {note_tracker.success_count}/7"
+                                                        if note_x is not None else "FISH PRIORITY")
+                                        if note_tracker.resonance:
+                                            target_label = "RESONANCE • NOTE PRIORITY"
+                                        detail = f"PINION • {target_label} • {direction}"
+                                    elif selected_mode == "Oppressor (Monitor Only)":
+                                        detail = f"OPPRESSOR MONITOR • normal fish tracking • {direction}"
+                                    else:
+                                        detail = f"REEL AKTIF • {direction} • confidence {det.confidence:.2f}"
                                     if detail != last_detail:
                                         self.set_status(detail, "#15803d")
                                         last_detail = detail
