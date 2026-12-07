@@ -12,6 +12,8 @@ https://github.com/Zeyzar/Fisch-Reel-References/tree/feature/fisch-universe-wind
 3. Run `SETUP-DEPENDENCIES.bat` once.
 4. Run `START-FISCH-AUTO.bat`.
 5. Search/select your rod. Black Fairy is the initial selected profile; Oppressor, Noiseform, and Pinion Rod are present as unknown-stat profiles.
+6. Select **Pinion Aria (Experimental)** for heuristic music-note target priority.
+7. **Oppressor (Basic Reel Only)** still uses standard fish tracking; its special passive is not automated.
 6. Keep Fisch visible on the desktop. F8 pauses/resumes; F9 stops.
 
 The macro uses desktop screen capture and ordinary mouse input. It does not inject code into Roblox, read game memory, use executors, or bypass anti-cheat.
@@ -21,11 +23,12 @@ The macro uses desktop screen capture and ordinary mouse input. It does not inje
 - Relaxed row/band thresholds to avoid rejecting smaller UI elements too early.
 - Added a minimum confidence gate: when the marker read is uncertain, the macro releases the mouse instead of steering from a questionable detection.
 - Added Black Fairy, Oppressor, Noiseform, and Pinion Rod to the searchable rod list. Their stats remain unknown until verified; they use live screen geometry rather than guessed rod stats.
+- Added experimental Pinion note-first / fish-second tracking and a tentative seven-note Resonance counter.
 - Default selected profile is Black Fairy.
 
 ## Not implemented yet
 These requested systems are **not part of this phase** and must not be treated as working:
-- automatic passive recognition/parry for Oppressor, Pinion, or every other rod;
+- verified automatic passive/parry for Oppressor; Pinion note tracking is experimental and may misread visual effects;
 - universal auto-shake;
 - visual Perfect Cast timing and a selectable Perfect/Normal cast mode;
 - auto-rejoin;
