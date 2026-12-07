@@ -1,0 +1,22 @@
+name: Windows Macro Python Check
+
+on:
+  push:
+    branches:
+      - feature/fisch-universe-windows-phase1
+  pull_request:
+    branches:
+      - feature/fisch-universe-windows-phase1
+
+jobs:
+  syntax:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: python -m pip install -r windows/requirements.txt
+      - name: Compile Python sources
+        run: python -m compileall -q windows
