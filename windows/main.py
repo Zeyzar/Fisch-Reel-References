@@ -216,7 +216,7 @@ class FischAutoApp:
         mode_row.pack(fill="x", padx=22, pady=(0, 8))
         tk.Label(mode_row, text="MODE", font=("Segoe UI", 10, "bold"), bg="#f5f7fb", fg="#334155").pack(side="left")
         self.mode_box = ttk.Combobox(mode_row, textvariable=self.mode_var, state="readonly", width=25,
-                                     values=["Normal Reel", "Pinion Aria (Experimental)", "Oppressor (Monitor Only)"])
+                                     values=["Normal Reel", "Pinion Aria (Experimental)", "Oppressor (Basic Reel Only)"])
         self.mode_box.pack(side="right")
         self.on_profile_change()
 
@@ -424,6 +424,7 @@ class FischAutoApp:
                 last_seen: Optional[float] = None
                 last_marker_seen: Optional[float] = None
                 last_switch = 0.0
+                last_target_kind = "fish"
                 last_ui = 0.0
                 last_detail = ""
 
@@ -478,11 +479,14 @@ class FischAutoApp:
                             if det.fish_x is not None and det.confidence >= MIN_CONTROL_CONFIDENCE:
                                 last_marker_seen = now
                                 target_det = det
+                                target_kind = "fish"
                                 if selected_mode == "Pinion Aria (Experimental)":
                                     if note_x is not None:
+                                        target_kind = "note"
                                         target_det = Detection(float(note_x), det.zone_left, det.zone_right,
                                                                min(1.0, max(det.confidence, 0.35)))
                                     elif note_tracker.resonance:
+                                        target_kind = "resonance_idle"
                                         self._release()
                                         target_det = Detection(det.center, det.zone_left, det.zone_right,
                                                                det.confidence)
@@ -490,8 +494,14 @@ class FischAutoApp:
                                             self.set_status("PINION RESONANCE • ikan mengikuti bar; menunggu note berikutnya",
                                                             "#7c3aed")
                                             last_ui = now
-                                last_target, last_time, velocity, last_switch = self._control_reel(
-                                    target_det, screen_w, now, last_target, last_time, velocity, last_switch)
+                                if target_kind != last_target_kind:
+                                    last_target = None
+                                    last_time = None
+                                    velocity = 0.0
+                                    last_target_kind = target_kind
+                                if target_kind != "resonance_idle":
+                                    last_target, last_time, velocity, last_switch = self._control_reel(
+                                        target_det, screen_w, now, last_target, last_time, velocity, last_switch)
                                 if now - last_ui >= 0.22:
                                     direction = "HOLD →" if self.button_down else "RELEASE ←"
                                     if selected_mode == "Pinion Aria (Experimental)":
@@ -500,8 +510,8 @@ class FischAutoApp:
                                         if note_tracker.resonance:
                                             target_label = "RESONANCE • NOTE PRIORITY"
                                         detail = f"PINION • {target_label} • {direction}"
-                                    elif selected_mode == "Oppressor (Monitor Only)":
-                                        detail = f"OPPRESSOR MONITOR • normal fish tracking • {direction}"
+                                    elif selected_mode == "Oppressor (Basic Reel Only)":
+                                        detail = f"OPPRESSOR • basic fish tracking only; passive not automated • {direction}"
                                     else:
                                         detail = f"REEL AKTIF • {direction} • confidence {det.confidence:.2f}"
                                     if detail != last_detail:
