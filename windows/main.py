@@ -21,6 +21,7 @@ logging.basicConfig(filename=LOG_PATH, level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 
 CAST_HOLD_SECONDS = 0.85
+MIN_CONTROL_CONFIDENCE = 0.20  # uncertain marker reads must never drive the reel
 FRAME_DELAY_SECONDS = 0.025
 MARKER_LOST_RELEASE_SECONDS = 0.38
 REEL_END_SECONDS = 3.2
@@ -90,12 +91,12 @@ class ReelDetector:
         broad = cv2.medianBlur(broad, 3)
         row_counts = np.count_nonzero(broad, axis=1)
         max_row = int(row_counts.max())
-        if max_row < max(18, int(w * 0.035)):
+        if max_row < max(8, int(w * 0.012)):
             return None
 
-        candidate_rows = np.where(row_counts >= max(28, int(max_row * 0.48)))[0]
+        candidate_rows = np.where(row_counts >= max(6, int(max_row * 0.42)))[0]
         bands = [r for r in self.runs(candidate_rows)
-                 if 7 <= (r[1] - r[0] + 1) <= min(52, int(h * 0.60))]
+                 if 5 <= (r[1] - r[0] + 1) <= min(56, int(h * 0.65))]
         if not bands:
             return None
         y0, y1 = max(bands, key=lambda r: int(row_counts[r[0]:r[1] + 1].sum()))
@@ -106,7 +107,7 @@ class ReelDetector:
         smoothed = np.convolve(col_counts, np.ones(9, np.float32) / 9.0, mode="same")
         active = np.where(smoothed >= max(2.5, band_h * 0.28))[0]
         zones = [r for r in self.runs(active)
-                 if max(24, int(w * 0.035)) <= (r[1] - r[0] + 1) <= int(w * 0.98)]
+                 if max(10, int(w * 0.012)) <= (r[1] - r[0] + 1) <= int(w * 0.98)]
         if not zones:
             return None
         zx0, zx1 = max(zones, key=lambda r: r[1] - r[0] + 1)
@@ -159,9 +160,9 @@ class FischAutoApp:
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
         self.detector = ReelDetector()
-        self.rod_var = tk.StringVar(value="Polaris Serenade")
+        self.rod_var = tk.StringVar(value="Black Fairy")
         self.rod_search_var = tk.StringVar()
-        self.current_profile = dict(ROD_PROFILES["Polaris Serenade"])
+        self.current_profile = dict(ROD_PROFILES.get("Black Fairy", ROD_PROFILES["Auto / Other Rod"]))
         self.mouse = mouse.Controller()
         self.events: queue.Queue[str] = queue.Queue()
         self.messages: queue.Queue[tuple[str, str]] = queue.Queue()
@@ -352,7 +353,6 @@ class FischAutoApp:
         resilience = profile.get("resilience")
         control = profile.get("control")
         resilience_factor = (float(resilience) / 100.0) if resilience is not None else 0.50
-        control_factor = float(control) if control is not None else 0.20
 
         if last_target is not None and last_time is not None:
             dt = max(0.008, now - last_time)
@@ -459,7 +459,7 @@ class FischAutoApp:
                         self.phase = "REEL"
                         if det is not None:
                             last_seen = now
-                            if det.fish_x is not None:
+                            if det.fish_x is not None and det.confidence >= MIN_CONTROL_CONFIDENCE:
                                 last_marker_seen = now
                                 last_target, last_time, velocity, last_switch = self._control_reel(
                                     det, screen_w, now, last_target, last_time, velocity, last_switch)
@@ -471,6 +471,13 @@ class FischAutoApp:
                                         last_detail = detail
                                     last_ui = now
                             else:
+                                if det.fish_x is not None and det.confidence < MIN_CONTROL_CONFIDENCE:
+                                    self._release()
+                                    if now - last_ui >= 0.8:
+                                        self.set_status(
+                                            f"DETEKSI RAGU • {det.confidence:.2f} — input dilepas demi keamanan",
+                                            "#a16207")
+                                        last_ui = now
                                 if last_marker_seen is not None and now - last_marker_seen >= MARKER_LOST_RELEASE_SECONDS:
                                     self._release()
                                 if now - last_ui >= 1.0:
