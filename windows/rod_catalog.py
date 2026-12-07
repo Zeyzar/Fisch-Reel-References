@@ -24,6 +24,7 @@ ROD_NAMES = [
     "Elder Mossripper", "Toxic Spire Rod", "Vineweaver Rod", "Spiritbinder", "Celestial Rod", "The Lost Rod",
     "Voyager Rod", "Riptide Rod", "Seasons Rod", "Wisdom Rod", "Resourceful Rod", "Eardrum Rod", "Scarlet Ravager",
     "Rose Rend", "Random Rod", "Fischer's Rod", "Masterline Rod", "Great Rod Of Oscar", "Rod of the Depths",
+    "Black Fairy", "Oppressor", "Noiseform", "Pinion Rod",
     "Lobster Rod", "Frost Moon Rod", "Silly String Rod", "Corruption", "Icestorm", "Snowstorm",
 ]
 
