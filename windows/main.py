@@ -484,11 +484,12 @@ class FischAutoApp:
                                                                min(1.0, max(det.confidence, 0.35)))
                                     elif note_tracker.resonance:
                                         self._release()
+                                        target_det = Detection(det.center, det.zone_left, det.zone_right,
+                                                               det.confidence)
                                         if now - last_ui >= 0.5:
                                             self.set_status("PINION RESONANCE • ikan mengikuti bar; menunggu note berikutnya",
                                                             "#7c3aed")
                                             last_ui = now
-                                        continue
                                 last_target, last_time, velocity, last_switch = self._control_reel(
                                     target_det, screen_w, now, last_target, last_time, velocity, last_switch)
                                 if now - last_ui >= 0.22:
@@ -552,6 +553,7 @@ class FischAutoApp:
     def finish_worker(self) -> None:
         self.start_btn.config(state="normal")
         self.profile_box.config(state="readonly")
+        self.mode_box.config(state="readonly")
         self.pause_btn.config(state="disabled", text="JEDA / LANJUT (F8)")
         self.stop_btn.config(state="disabled")
         self.root.deiconify()
