@@ -10,6 +10,11 @@ This is an experimental Windows desktop build. Android support and Android setup
 4. Run `START-FISCH-AUTO.bat`.
 5. Keep Roblox/Fisch visible on the desktop. F8 pauses/resumes; F9 stops.
 
+## Vision monitor (new)
+- Run `windows/START-VISION-MONITOR.bat` after dependencies are installed.
+- 30 FPS target, medium preview (up to 960×540), transparent click-through window outline, and local debug screenshots.
+- Capture is local only. The overlay currently outlines the selected window; it does not yet detect the fish or reelbar. See `windows/VISION-MONITOR-README.md`.
+
 ## Current capabilities
 - Desktop screen capture using MSS/OpenCV.
 - Basic reel-zone and fish-marker detection.
