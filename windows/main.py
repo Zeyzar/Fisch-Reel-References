@@ -20,11 +20,11 @@ LOG_PATH = APP_DIR / "fisch_multi_rod.log"
 logging.basicConfig(filename=LOG_PATH, level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 
-CAST_HOLD_SECONDS = 0.85
-MIN_CONTROL_CONFIDENCE = 0.20  # uncertain marker reads must never drive the reel
+CAST_HOLD_SECONDS = 0.55  # shorter cast tap; adjust if a rod needs a longer charge
+MIN_CONTROL_CONFIDENCE = 0.14  # accept weaker but plausible marker reads  # uncertain marker reads must never drive the reel
 FRAME_DELAY_SECONDS = 0.025
-MARKER_LOST_RELEASE_SECONDS = 0.55
-REEL_END_SECONDS = 7.5  # wait through brief detector dropouts before deciding a catch ended
+MARKER_LOST_RELEASE_SECONDS = 1.10  # tolerate brief marker flicker without dropping input
+REEL_END_SECONDS = 9.5  # tolerate brief zone-detection dropouts  # wait through brief detector dropouts before deciding a catch ended
 RECAST_PAUSE_SECONDS = 1.0
 MAX_PREDICTION_SECONDS = 0.18
 
@@ -407,7 +407,7 @@ class FischAutoApp:
         elif det.fish_x < det.zone_left + edge:
             desired = False
 
-        min_switch_interval = 0.025 + resilience_factor * 0.020
+        min_switch_interval = 0.045 + resilience_factor * 0.025  # reduce rapid direction flicker
         if desired != self.button_down and now - last_switch >= min_switch_interval:
             self._set_hold(desired)
             last_switch = now
@@ -553,17 +553,18 @@ class FischAutoApp:
                                         last_detail = detail
                                     last_ui = now
                             else:
+                                # Keep the last stable input during short, low-confidence reads.
+                                # Release only after the marker has genuinely been absent for the grace period.
                                 if det.fish_x is not None and det.confidence < MIN_CONTROL_CONFIDENCE:
-                                    self._release()
                                     if now - last_ui >= 0.8:
                                         self.set_status(
-                                            f"DETEKSI RAGU • {det.confidence:.2f} — input dilepas demi keamanan",
+                                            f"DETEKSI LEMAH • {det.confidence:.2f} — mempertahankan input terakhir sebentar",
                                             "#a16207")
                                         last_ui = now
                                 if last_marker_seen is not None and now - last_marker_seen >= MARKER_LOST_RELEASE_SECONDS:
                                     self._release()
                                 if now - last_ui >= 1.0:
-                                    self.set_status("REEL terlihat; marker belum terbaca, menunggu", "#a16207")
+                                    self.set_status("REEL terlihat; marker belum stabil, mempertahankan tracking", "#a16207")
                                     last_ui = now
                         elif last_seen is not None and now - last_seen >= REEL_END_SECONDS:
                             self._release()
