@@ -23,8 +23,8 @@ logging.basicConfig(filename=LOG_PATH, level=logging.INFO,
 CAST_HOLD_SECONDS = 0.85
 MIN_CONTROL_CONFIDENCE = 0.20  # uncertain marker reads must never drive the reel
 FRAME_DELAY_SECONDS = 0.025
-MARKER_LOST_RELEASE_SECONDS = 0.38
-REEL_END_SECONDS = 3.2
+MARKER_LOST_RELEASE_SECONDS = 0.55
+REEL_END_SECONDS = 7.5  # wait through brief detector dropouts before deciding a catch ended
 RECAST_PAUSE_SECONDS = 1.0
 MAX_PREDICTION_SECONDS = 0.18
 
@@ -166,6 +166,9 @@ class FischAutoApp:
         self.mode_var = tk.StringVar(value="Normal Reel")
         self.current_profile = dict(ROD_PROFILES.get("Black Fairy", ROD_PROFILES["Auto / Other Rod"]))
         self.mouse = mouse.Controller()
+        self.input_lock = threading.RLock()
+        self.active_profile = dict(self.current_profile)
+        self.selected_mode = self.mode_var.get()
         self.events: queue.Queue[str] = queue.Queue()
         self.messages: queue.Queue[tuple[str, str]] = queue.Queue()
         self.stop_event = threading.Event()
@@ -269,10 +272,10 @@ class FischAutoApp:
             control = self.current_profile["control"]
             resilience = self.current_profile["resilience"]
             self.profile_note.config(
-                text=f"Wiki stats • Control {control:g} • Resilience {resilience:g} • tracking adaptif"
+                text=f"Profil {name} • Control {control:g} • Resilience {resilience:g} • auto-tracking membaca bar langsung"
             )
         else:
-            self.profile_note.config(text="Stat belum terverifikasi • ukuran bar dibaca langsung dari layar")
+            self.profile_note.config(text=f"{name} • auto-calibration dari ukuran bar dan gerakan ikan; pilih sesuai rod yang sedang di-equip")
 
     def set_status(self, text: str, color: str = "#334155") -> None:
         self.messages.put((text, color))
@@ -281,12 +284,13 @@ class FischAutoApp:
         if self.running:
             return
         self.stop_event.clear()
+        self.active_profile = dict(self.current_profile)
+        self.selected_mode = self.mode_var.get()
         self.running = True
         self.paused = False
         self.phase = "COUNTDOWN"
         self.start_btn.config(state="disabled")
         self.profile_box.config(state="disabled")
-        self.mode_box.config(state="disabled")
         self.pause_btn.config(state="normal", text="JEDA (F8)")
         self.stop_btn.config(state="normal")
         self.set_status("Pindah ke jendela Roblox dalam 3 detik…", "#1d4ed8")
@@ -314,7 +318,6 @@ class FischAutoApp:
         self.phase = "IDLE"
         self.start_btn.config(state="normal")
         self.profile_box.config(state="readonly")
-        self.mode_box.config(state="readonly")
         self.pause_btn.config(state="disabled", text="JEDA / LANJUT (F8)")
         self.stop_btn.config(state="disabled")
         self.root.deiconify()
@@ -322,44 +325,53 @@ class FischAutoApp:
         self.set_status("STOP — mouse sudah dilepas", "#991b1b")
 
     def _release(self) -> None:
-        if self.button_down:
-            try:
-                self.mouse.release(mouse.Button.left)
-            except Exception:
-                pass
-            self.button_down = False
+        with self.input_lock:
+            if self.button_down:
+                try:
+                    self.mouse.release(mouse.Button.left)
+                except Exception:
+                    logging.exception("Mouse release failed")
+                self.button_down = False
 
     def _set_hold(self, hold: bool) -> None:
-        if hold and not self.button_down:
-            self.mouse.press(mouse.Button.left)
-            self.button_down = True
-        elif not hold and self.button_down:
-            self.mouse.release(mouse.Button.left)
-            self.button_down = False
+        with self.input_lock:
+            # A stop/pause request must never be followed by a fresh press.
+            if hold and (self.stop_event.is_set() or self.paused):
+                return
+            if hold and not self.button_down:
+                self.mouse.press(mouse.Button.left)
+                self.button_down = True
+            elif not hold and self.button_down:
+                self.mouse.release(mouse.Button.left)
+                self.button_down = False
 
     def _cast(self, monitor: dict) -> bool:
         try:
             self._release()
-            self.mouse.position = (monitor["left"] + monitor["width"] // 2,
-                                   monitor["top"] + monitor["height"] // 2)
-            self.mouse.press(mouse.Button.left)
-            self.button_down = True
+            with self.input_lock:
+                if self.stop_event.is_set() or self.paused:
+                    return False
+                self.mouse.position = (monitor["left"] + monitor["width"] // 2,
+                                       monitor["top"] + monitor["height"] // 2)
+                self.mouse.press(mouse.Button.left)
+                self.button_down = True
             if self.stop_event.wait(CAST_HOLD_SECONDS):
+                self._release()
                 return False
-            self.mouse.release(mouse.Button.left)
-            self.button_down = False
+            self._release()
             self.cast_count += 1
             self.messages.put((f"CAST #{self.cast_count} — menunggu ikan…", "#1d4ed8"))
             return True
         except Exception:
             logging.exception("Cast input failed")
-            self.set_status("Input mouse gagal. Pastikan Roblox terbuka di desktop.", "#991b1b")
+            self._release()
+            self.set_status("Input mouse gagal. Pastikan Roblox terbuka dan fokus.", "#991b1b")
             return False
 
     def _control_reel(self, det: Detection, width: int, now: float,
                       last_target: Optional[float], last_time: Optional[float],
                       velocity: float, last_switch: float) -> tuple[Optional[float], Optional[float], float, float]:
-        profile = self.current_profile
+        profile = self.active_profile
         resilience = profile.get("resilience")
         control = profile.get("control")
         resilience_factor = (float(resilience) / 100.0) if resilience is not None else 0.50
@@ -449,7 +461,7 @@ class FischAutoApp:
                         continue
 
                     det = self.detector.detect(np.array(sct.grab(capture)))
-                    selected_mode = self.mode_var.get()
+                    selected_mode = self.selected_mode
                     note_x = None
                     if selected_mode == "Pinion Aria (Experimental)" and state == "REEL":
                         note_x = note_tracker.update(np.array(sct.grab(full_capture)))
@@ -563,7 +575,6 @@ class FischAutoApp:
     def finish_worker(self) -> None:
         self.start_btn.config(state="normal")
         self.profile_box.config(state="readonly")
-        self.mode_box.config(state="readonly")
         self.pause_btn.config(state="disabled", text="JEDA / LANJUT (F8)")
         self.stop_btn.config(state="disabled")
         self.root.deiconify()
