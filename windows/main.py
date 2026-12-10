@@ -253,7 +253,7 @@ class FischAutoApp:
 
         tk.Label(self.root,
                  text="Pakai: berdiri menghadap air • rod sudah di tangan • Roblox tetap terbuka\n"
-                      "Auto/Other Rod memakai tracking default; profil Polaris adalah titik awal.\n"
+                      "Dropdown hanya memilih profil tuning, bukan mengganti rod di Roblox.\n"
                       "F8 = jeda/lanjut | F9 = stop darurat",
                  font=("Segoe UI", 9), bg="#f5f7fb", fg="#596273", justify="center").pack(pady=(12, 0))
 
@@ -293,6 +293,7 @@ class FischAutoApp:
         self.phase = "COUNTDOWN"
         self.start_btn.config(state="disabled")
         self.profile_box.config(state="disabled")
+        self.mode_box.config(state="disabled")
         self.pause_btn.config(state="normal", text="JEDA (F8)")
         self.stop_btn.config(state="normal")
         self.set_status("Pindah ke jendela Roblox dalam 3 detik…", "#1d4ed8")
@@ -442,6 +443,7 @@ class FischAutoApp:
                 last_target_kind = "fish"
                 last_ui = 0.0
                 last_detail = ""
+                consecutive_capture_errors = 0
 
                 while not self.stop_event.is_set():
                     if self.paused:
@@ -463,11 +465,28 @@ class FischAutoApp:
                         velocity = 0.0
                         continue
 
-                    det = self.detector.detect(np.array(sct.grab(capture)))
-                    selected_mode = self.selected_mode
-                    note_x = None
-                    if selected_mode == "Pinion Aria (Experimental)" and state == "REEL":
-                        note_x = note_tracker.update(np.array(sct.grab(full_capture)))
+                    try:
+                        frame = np.array(sct.grab(capture))
+                        det = self.detector.detect(frame)
+                        selected_mode = self.selected_mode
+                        note_x = None
+                        if selected_mode == "Pinion Aria (Experimental)" and state == "REEL":
+                            note_frame = np.array(sct.grab(full_capture))
+                            note_x = note_tracker.update(note_frame)
+                        consecutive_capture_errors = 0
+                    except Exception as capture_error:
+                        consecutive_capture_errors += 1
+                        logging.exception("Temporary screen capture/detection error (%s/10)",
+                                          consecutive_capture_errors)
+                        self._release()
+                        self.set_status(
+                            f"CAPTURE TERGANGGU ({consecutive_capture_errors}/10) — mencoba pulih…",
+                            "#a16207")
+                        if consecutive_capture_errors >= 10:
+                            raise RuntimeError(f"Screen capture gagal 10 kali: {capture_error}") from capture_error
+                        if self.stop_event.wait(0.25):
+                            break
+                        continue
                     now = time.monotonic()
 
                     if state == "WAIT_BITE":
