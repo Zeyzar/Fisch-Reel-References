@@ -204,7 +204,7 @@ class FischAutoApp:
 
         profile_row = tk.Frame(self.root, bg="#f5f7fb")
         profile_row.pack(fill="x", padx=22, pady=(0, 3))
-        tk.Label(profile_row, text="PILIH ROD", font=("Segoe UI", 10, "bold"),
+        tk.Label(profile_row, text="PROFIL ROD (samakan dengan rod di tangan)", font=("Segoe UI", 10, "bold"),
                  bg="#f5f7fb", fg="#334155").pack(side="left")
         self.profile_box = ttk.Combobox(
             profile_row, textvariable=self.rod_var,
@@ -281,7 +281,9 @@ class FischAutoApp:
         self.messages.put((text, color))
 
     def start(self) -> None:
-        if self.running:
+        # Do not clear the shared stop event while an older worker is still exiting.
+        if self.running or (self.worker is not None and self.worker.is_alive()):
+            self.set_status("Worker sebelumnya masih berhenti; tunggu sebentar.", "#a16207")
             return
         self.stop_event.clear()
         self.active_profile = dict(self.current_profile)
@@ -311,18 +313,19 @@ class FischAutoApp:
             self.set_status("Dilanjutkan — menunggu fase berikutnya", "#15803d")
 
     def stop(self) -> None:
+        if not self.running and (self.worker is None or not self.worker.is_alive()):
+            self._release()
+            return
+        # Keep Start disabled until the worker's finally block has completed.
         self.stop_event.set()
-        self._release()
-        self.running = False
         self.paused = False
-        self.phase = "IDLE"
-        self.start_btn.config(state="normal")
-        self.profile_box.config(state="readonly")
-        self.pause_btn.config(state="disabled", text="JEDA / LANJUT (F8)")
+        self._release()
+        self.start_btn.config(state="disabled")
+        self.profile_box.config(state="disabled")
+        self.mode_box.config(state="disabled")
+        self.pause_btn.config(state="disabled")
         self.stop_btn.config(state="disabled")
-        self.root.deiconify()
-        self.root.lift()
-        self.set_status("STOP — mouse sudah dilepas", "#991b1b")
+        self.set_status("Menghentikan worker… input mouse dilepas.", "#991b1b")
 
     def _release(self) -> None:
         with self.input_lock:
@@ -573,14 +576,17 @@ class FischAutoApp:
             self.messages.put(("__FINISH__", ""))
 
     def finish_worker(self) -> None:
+        self.running = False
+        self.paused = False
+        self.phase = "IDLE"
         self.start_btn.config(state="normal")
         self.profile_box.config(state="readonly")
+        self.mode_box.config(state="readonly")
         self.pause_btn.config(state="disabled", text="JEDA / LANJUT (F8)")
         self.stop_btn.config(state="disabled")
         self.root.deiconify()
         self.root.lift()
-        if self.phase != "IDLE":
-            self.status.config(text="SELESAI / DIHENTIKAN — siap mulai lagi", fg="#a16207")
+        self.status.config(text="SELESAI / DIHENTIKAN — siap mulai lagi", fg="#a16207")
 
     def poll(self) -> None:
         while True:
