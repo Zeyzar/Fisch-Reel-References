@@ -28,20 +28,9 @@ REEL_END_SECONDS = 9.5  # tolerate brief zone-detection dropouts  # wait through
 RECAST_PAUSE_SECONDS = 1.0
 MAX_PREDICTION_SECONDS = 0.18
 
-from rod_catalog import ROD_NAMES, VERIFIED_STATS
 from passive_tracker import PinionNoteTracker
 
-ROD_NAMES = list(dict.fromkeys(ROD_NAMES))
-ROD_PROFILES = {
-    name: {
-        "control": VERIFIED_STATS[name][0] if name in VERIFIED_STATS else None,
-        "resilience": VERIFIED_STATS[name][1] if name in VERIFIED_STATS else None,
-        "verified": name in VERIFIED_STATS,
-    }
-    for name in ROD_NAMES
-}
-ROD_PROFILES["Auto / Other Rod"] = {"control": None, "resilience": None, "verified": False}
-ROD_PROFILES["Custom Calibration"] = {"control": None, "resilience": None, "verified": False}
+AUTO_PROFILE = {"control": None, "resilience": None, "verified": False}
 
 
 @dataclass
@@ -155,16 +144,20 @@ class FischAutoApp:
     def __init__(self) -> None:
         self.root = tk.Tk()
         self.root.title("Fisch Multi-Rod Adaptive")
-        self.root.geometry("500x490")
+        self.root.geometry("500x440")
         self.root.resizable(False, False)
-        self.root.configure(bg="#f5f7fb")
+        self.theme = {
+            "bg": "#101820", "panel": "#182630", "panel2": "#203541",
+            "fg": "#e6f4f1", "muted": "#9bb5b2", "accent": "#20c9b0",
+            "accent_active": "#16a894", "danger_bg": "#4a252b", "danger_fg": "#ffb8bd",
+        }
+        self.root.configure(bg=self.theme["bg"])
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
         self.detector = ReelDetector()
-        self.rod_var = tk.StringVar(value="Black Fairy")
-        self.rod_search_var = tk.StringVar()
         self.mode_var = tk.StringVar(value="Normal Reel")
-        self.current_profile = dict(ROD_PROFILES.get("Black Fairy", ROD_PROFILES["Auto / Other Rod"]))
+        self.current_profile = dict(AUTO_PROFILE)
+        self.detected_control_class = "MENUNGGU DETEKSI"
         self.mouse = mouse.Controller()
         self.input_lock = threading.RLock()
         self.active_profile = dict(self.current_profile)
@@ -189,93 +182,54 @@ class FischAutoApp:
         self.root.after(100, self.poll)
 
     def build_ui(self) -> None:
-        tk.Label(self.root, text="FISCH MULTI-ROD", font=("Segoe UI", 21, "bold"),
-                 bg="#f5f7fb", fg="#111827").pack(pady=(18, 0))
-        tk.Label(self.root, text="Auto Cast + Adaptive Reel | Screen-based",
-                 font=("Segoe UI", 10), bg="#f5f7fb", fg="#596273").pack(pady=(2, 10))
-
-        search_row = tk.Frame(self.root, bg="#f5f7fb")
-        search_row.pack(fill="x", padx=22, pady=(0, 4))
-        tk.Label(search_row, text="CARI ROD", font=("Segoe UI", 9, "bold"),
-                 bg="#f5f7fb", fg="#334155").pack(side="left")
-        self.search_entry = ttk.Entry(search_row, textvariable=self.rod_search_var, width=29)
-        self.search_entry.pack(side="right")
-        self.search_entry.bind("<KeyRelease>", self.filter_rods)
-
-        profile_row = tk.Frame(self.root, bg="#f5f7fb")
-        profile_row.pack(fill="x", padx=22, pady=(0, 3))
-        tk.Label(profile_row, text="PROFIL ROD (samakan dengan rod di tangan)", font=("Segoe UI", 10, "bold"),
-                 bg="#f5f7fb", fg="#334155").pack(side="left")
-        self.profile_box = ttk.Combobox(
-            profile_row, textvariable=self.rod_var,
-            values=list(ROD_PROFILES.keys()), state="readonly", width=25
-        )
-        self.profile_box.pack(side="right")
-        self.profile_box.bind("<<ComboboxSelected>>", self.on_profile_change)
-        self.profile_note = tk.Label(self.root, text="", font=("Segoe UI", 8),
-                                     bg="#f5f7fb", fg="#64748b")
-        self.profile_note.pack(pady=(0, 8))
-        mode_row = tk.Frame(self.root, bg="#f5f7fb")
-        mode_row.pack(fill="x", padx=22, pady=(0, 8))
-        tk.Label(mode_row, text="MODE", font=("Segoe UI", 10, "bold"), bg="#f5f7fb", fg="#334155").pack(side="left")
-        self.mode_box = ttk.Combobox(mode_row, textvariable=self.mode_var, state="readonly", width=25,
+        t = self.theme
+        tk.Label(self.root, text="FISCH  /  ADAPTIVE REEL", font=("Segoe UI", 20, "bold"),
+                 bg=t["bg"], fg=t["accent"]).pack(pady=(18, 0))
+        tk.Label(self.root, text="AUTO CONTROL DETECTION  •  SCREEN-BASED",
+                 font=("Segoe UI", 9, "bold"), bg=t["bg"], fg=t["muted"]).pack(pady=(3, 14))
+        panel = tk.Frame(self.root, bg=t["panel"], highlightthickness=1, highlightbackground="#2b4652")
+        panel.pack(fill="x", padx=22, pady=(0, 12))
+        tk.Label(panel, text="CONTROL BAR", font=("Segoe UI", 9, "bold"),
+                 bg=t["panel"], fg=t["muted"]).pack(pady=(12, 2))
+        self.detect_label = tk.Label(panel, text="MENUNGGU DETEKSI", font=("Segoe UI", 16, "bold"),
+                                     bg=t["panel"], fg=t["accent"])
+        self.detect_label.pack(pady=(0, 3))
+        self.profile_note = tk.Label(panel, text="Estimasi ukuran kontrol otomatis (beta).",
+                                     font=("Segoe UI", 8), bg=t["panel"], fg=t["muted"])
+        self.profile_note.pack(pady=(0, 12))
+        mode_row = tk.Frame(self.root, bg=t["bg"])
+        mode_row.pack(fill="x", padx=22, pady=(0, 9))
+        tk.Label(mode_row, text="MODE", font=("Segoe UI", 10, "bold"),
+                 bg=t["bg"], fg=t["fg"]).pack(side="left")
+        self.mode_box = ttk.Combobox(mode_row, textvariable=self.mode_var, state="readonly", width=28,
                                      values=["Normal Reel", "Pinion Aria (Experimental)", "Oppressor (Basic Reel Only)"])
         self.mode_box.pack(side="right")
-        self.on_profile_change()
-
         self.status = tk.Label(self.root, text="SIAP — buka Fisch dan equip rod dulu",
-                               font=("Segoe UI", 11, "bold"), bg="white", fg="#334155",
-                               relief="solid", bd=1, padx=10, pady=13, wraplength=420)
+                               font=("Segoe UI", 10, "bold"), bg=t["panel2"], fg=t["fg"],
+                               relief="flat", padx=10, pady=12, wraplength=420)
         self.status.pack(fill="x", padx=22, pady=(0, 12))
-
-        self.start_btn = tk.Button(self.root, text="MULAI AUTO CAST + REEL",
-                                   font=("Segoe UI", 13, "bold"), bg="#2563eb", fg="white",
-                                   activebackground="#1d4ed8", activeforeground="white",
-                                   relief="flat", height=2, command=self.start)
-        self.start_btn.pack(fill="x", padx=22, pady=5)
-        self.pause_btn = tk.Button(self.root, text="JEDA / LANJUT (F8)",
-                                   font=("Segoe UI", 10, "bold"), bg="#e2e8f0", fg="#111827",
-                                   relief="flat", height=2, command=self.toggle_pause, state="disabled")
-        self.pause_btn.pack(fill="x", padx=22, pady=5)
-        self.stop_btn = tk.Button(self.root, text="STOP SEKARANG (F9)",
-                                  font=("Segoe UI", 10, "bold"), bg="#fee2e2", fg="#991b1b",
-                                  relief="flat", height=2, command=self.stop, state="disabled")
-        self.stop_btn.pack(fill="x", padx=22, pady=5)
-
-        stats = tk.Frame(self.root, bg="#f5f7fb")
+        self.start_btn = tk.Button(self.root, text="MULAI AUTO CAST + REEL", font=("Segoe UI", 12, "bold"),
+                                   bg=t["accent"], fg="#06231f", activebackground=t["accent_active"],
+                                   activeforeground="#06231f", relief="flat", height=2, command=self.start)
+        self.start_btn.pack(fill="x", padx=22, pady=4)
+        self.pause_btn = tk.Button(self.root, text="JEDA / LANJUT (F8)", font=("Segoe UI", 10, "bold"),
+                                   bg=t["panel2"], fg=t["fg"], activebackground="#2b4652",
+                                   activeforeground=t["fg"], relief="flat", height=2,
+                                   command=self.toggle_pause, state="disabled")
+        self.pause_btn.pack(fill="x", padx=22, pady=4)
+        self.stop_btn = tk.Button(self.root, text="STOP SEKARANG (F9)", font=("Segoe UI", 10, "bold"),
+                                  bg=t["danger_bg"], fg=t["danger_fg"], activebackground="#633039",
+                                  activeforeground=t["danger_fg"], relief="flat", height=2,
+                                  command=self.stop, state="disabled")
+        self.stop_btn.pack(fill="x", padx=22, pady=4)
+        stats = tk.Frame(self.root, bg=t["bg"])
         stats.pack(fill="x", padx=24, pady=(10, 2))
-        self.cast_label = tk.Label(stats, text="Cast: 0", font=("Segoe UI", 10, "bold"),
-                                   bg="#f5f7fb", fg="#334155")
+        self.cast_label = tk.Label(stats, text="Cast: 0", font=("Segoe UI", 10, "bold"), bg=t["bg"], fg=t["fg"])
         self.cast_label.pack(side="left")
-        self.reel_label = tk.Label(stats, text="Reel selesai: 0", font=("Segoe UI", 10, "bold"),
-                                   bg="#f5f7fb", fg="#334155")
+        self.reel_label = tk.Label(stats, text="Reel selesai: 0", font=("Segoe UI", 10, "bold"), bg=t["bg"], fg=t["fg"])
         self.reel_label.pack(side="right")
-
-        tk.Label(self.root,
-                 text="Pakai: berdiri menghadap air • rod sudah di tangan • Roblox tetap terbuka\n"
-                      "Dropdown hanya memilih profil tuning, bukan mengganti rod di Roblox.\n"
-                      "F8 = jeda/lanjut | F9 = stop darurat",
-                 font=("Segoe UI", 9), bg="#f5f7fb", fg="#596273", justify="center").pack(pady=(12, 0))
-
-    def filter_rods(self, _event=None) -> None:
-        query = self.rod_search_var.get().strip().casefold()
-        choices = [name for name in ROD_PROFILES if query in name.casefold()]
-        self.profile_box["values"] = choices or ["Auto / Other Rod"]
-        if self.rod_var.get() not in self.profile_box["values"]:
-            self.profile_box.set(self.profile_box["values"][0])
-            self.on_profile_change()
-
-    def on_profile_change(self, _event=None) -> None:
-        name = self.rod_var.get()
-        self.current_profile = dict(ROD_PROFILES.get(name, ROD_PROFILES["Auto / Other Rod"]))
-        if self.current_profile.get("verified"):
-            control = self.current_profile["control"]
-            resilience = self.current_profile["resilience"]
-            self.profile_note.config(
-                text=f"Profil {name} • Control {control:g} • Resilience {resilience:g} • auto-tracking membaca bar langsung"
-            )
-        else:
-            self.profile_note.config(text=f"{name} • auto-calibration dari ukuran bar dan gerakan ikan; pilih sesuai rod yang sedang di-equip")
+        tk.Label(self.root, text="F8 = jeda/lanjut    •    F9 = stop darurat",
+                 font=("Segoe UI", 9), bg=t["bg"], fg=t["muted"]).pack(pady=(8, 0))
 
     def set_status(self, text: str, color: str = "#334155") -> None:
         self.messages.put((text, color))
@@ -292,7 +246,6 @@ class FischAutoApp:
         self.paused = False
         self.phase = "COUNTDOWN"
         self.start_btn.config(state="disabled")
-        self.profile_box.config(state="disabled")
         self.mode_box.config(state="disabled")
         self.pause_btn.config(state="normal", text="JEDA (F8)")
         self.stop_btn.config(state="normal")
@@ -322,7 +275,6 @@ class FischAutoApp:
         self.paused = False
         self._release()
         self.start_btn.config(state="disabled")
-        self.profile_box.config(state="disabled")
         self.mode_box.config(state="disabled")
         self.pause_btn.config(state="disabled")
         self.stop_btn.config(state="disabled")
@@ -375,10 +327,18 @@ class FischAutoApp:
     def _control_reel(self, det: Detection, width: int, now: float,
                       last_target: Optional[float], last_time: Optional[float],
                       velocity: float, last_switch: float) -> tuple[Optional[float], Optional[float], float, float]:
-        profile = self.active_profile
-        resilience = profile.get("resilience")
-        control = profile.get("control")
-        resilience_factor = (float(resilience) / 100.0) if resilience is not None else 0.50
+        # Provisional scale estimate from detected reel-zone width.
+        # The player control rectangle itself is not segmented yet.
+        zone_ratio = det.width / max(1.0, float(width))
+        if zone_ratio < 0.34:
+            control_class, resilience_factor = "KECIL", 0.35
+        elif zone_ratio < 0.62:
+            control_class, resilience_factor = "SEDANG", 0.50
+        else:
+            control_class, resilience_factor = "BESAR", 0.68
+        if control_class != self.detected_control_class:
+            self.detected_control_class = control_class
+            self.messages.put((f"CONTROL {control_class} • auto-scale (beta)", "#20c9b0"))
 
         if last_target is not None and last_time is not None:
             dt = max(0.008, now - last_time)
@@ -600,7 +560,6 @@ class FischAutoApp:
         self.paused = False
         self.phase = "IDLE"
         self.start_btn.config(state="normal")
-        self.profile_box.config(state="readonly")
         self.mode_box.config(state="readonly")
         self.pause_btn.config(state="disabled", text="JEDA / LANJUT (F8)")
         self.stop_btn.config(state="disabled")
@@ -629,6 +588,8 @@ class FischAutoApp:
                 self.finish_worker()
             else:
                 self.status.config(text=msg, fg=color)
+                if msg.startswith("CONTROL "):
+                    self.detect_label.config(text=msg.split("•")[0].strip(), fg=self.theme["accent"])
         self.cast_label.config(text=f"Cast: {self.cast_count}")
         self.root.after(100, self.poll)
 
