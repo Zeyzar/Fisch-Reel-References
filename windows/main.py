@@ -76,8 +76,10 @@ class ReelDetector:
         if w < 300 or h < 45:
             return None
 
-        broad = cv2.inRange(hsv, np.array([36, 65, 85], np.uint8),
-                            np.array([112, 255, 255], np.uint8))
+        # Fisch lighting changes between daytime/nighttime. Keep hue constrained,
+        # but lower saturation/value floors so shaded daytime UI remains detectable.
+        broad = cv2.inRange(hsv, np.array([30, 38, 38], np.uint8),
+                            np.array([116, 255, 255], np.uint8))
         broad = cv2.medianBlur(broad, 3)
         row_counts = np.count_nonzero(broad, axis=1)
         max_row = int(row_counts.max())
@@ -104,8 +106,9 @@ class ReelDetector:
         if zx1 <= zx0:
             return None
 
-        marker = cv2.inRange(hsv, np.array([70, 95, 115], np.uint8),
-                             np.array([112, 255, 255], np.uint8))
+        # The fish marker can become dimmer under different world lighting.
+        marker = cv2.inRange(hsv, np.array([66, 58, 58], np.uint8),
+                             np.array([116, 255, 255], np.uint8))
         scores = np.zeros(w, np.float32)
         for outside in (marker[:y0, :], marker[y1 + 1:, :]):
             if outside.shape[0] >= 5:
@@ -123,7 +126,7 @@ class ReelDetector:
             1.0,
             0.55 * float(np.mean(smoothed[zx0:zx1 + 1])) / max(1.0, band_h) + 0.25
         )
-        if float(scores.max()) < 3.0:
+        if float(scores.max()) < 2.0:
             return Detection(None, float(zx0), float(zx1), zone_confidence)
         scores = np.convolve(scores, np.array([0.18, 0.64, 0.18], np.float32), mode="same")
         fish_x = int(np.argmax(scores))
@@ -135,7 +138,7 @@ class ReelDetector:
 
         confidence = min(1.0, 0.55 * float(np.mean(smoothed[zx0:zx1 + 1])) / max(1.0, band_h)
                          + 0.45 * peak / 18.0)
-        if confidence < 0.12:
+        if confidence < 0.09:
             return Detection(None, float(zx0), float(zx1), zone_confidence)
         return Detection(float(fish_x), float(zx0), float(zx1), confidence)
 
@@ -143,13 +146,13 @@ class ReelDetector:
 class FischAutoApp:
     def __init__(self) -> None:
         self.root = tk.Tk()
-        self.root.title("Fisch Multi-Rod Adaptive")
+        self.root.title("Zebo Fisch • Reel Assistant")
         self.root.geometry("500x440")
         self.root.resizable(False, False)
         self.theme = {
-            "bg": "#101820", "panel": "#182630", "panel2": "#203541",
-            "fg": "#e6f4f1", "muted": "#9bb5b2", "accent": "#20c9b0",
-            "accent_active": "#16a894", "danger_bg": "#4a252b", "danger_fg": "#ffb8bd",
+            "bg": "#F4F1E7", "panel": "#E7EBDD", "panel2": "#D8E2D2",
+            "fg": "#183B2B", "muted": "#607567", "accent": "#245B3F",
+            "accent_active": "#347653", "danger_bg": "#F2DEDA", "danger_fg": "#8C302A",
         }
         self.root.configure(bg=self.theme["bg"])
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -183,9 +186,9 @@ class FischAutoApp:
 
     def build_ui(self) -> None:
         t = self.theme
-        tk.Label(self.root, text="FISCH  /  ADAPTIVE REEL", font=("Segoe UI", 20, "bold"),
+        tk.Label(self.root, text="ZEBO FISCH", font=("Segoe UI", 20, "bold"),
                  bg=t["bg"], fg=t["accent"]).pack(pady=(18, 0))
-        tk.Label(self.root, text="AUTO CONTROL DETECTION  •  SCREEN-BASED",
+        tk.Label(self.root, text="REEL ASSISTANT  •  SCREEN-BASED",
                  font=("Segoe UI", 9, "bold"), bg=t["bg"], fg=t["muted"]).pack(pady=(3, 14))
         panel = tk.Frame(self.root, bg=t["panel"], highlightthickness=1, highlightbackground="#2b4652")
         panel.pack(fill="x", padx=22, pady=(0, 12))
@@ -194,7 +197,7 @@ class FischAutoApp:
         self.detect_label = tk.Label(panel, text="MENUNGGU DETEKSI", font=("Segoe UI", 16, "bold"),
                                      bg=t["panel"], fg=t["accent"])
         self.detect_label.pack(pady=(0, 3))
-        self.profile_note = tk.Label(panel, text="Estimasi ukuran kontrol otomatis (beta).",
+        self.profile_note = tk.Label(panel, text="AUTO TRACKING • fokus kontrol sedang & besar",
                                      font=("Segoe UI", 8), bg=t["panel"], fg=t["muted"])
         self.profile_note.pack(pady=(0, 12))
         mode_row = tk.Frame(self.root, bg=t["bg"])
@@ -210,10 +213,10 @@ class FischAutoApp:
         self.status.pack(fill="x", padx=22, pady=(0, 12))
         self.start_btn = tk.Button(self.root, text="MULAI AUTO CAST + REEL", font=("Segoe UI", 12, "bold"),
                                    bg=t["accent"], fg="#06231f", activebackground=t["accent_active"],
-                                   activeforeground="#06231f", relief="flat", height=2, command=self.start)
+                                   activeforeground="#F4F1E7", relief="flat", height=2, command=self.start)
         self.start_btn.pack(fill="x", padx=22, pady=4)
         self.pause_btn = tk.Button(self.root, text="JEDA / LANJUT (F8)", font=("Segoe UI", 10, "bold"),
-                                   bg=t["panel2"], fg=t["fg"], activebackground="#2b4652",
+                                   bg=t["panel2"], fg=t["fg"], activebackground="#C4D1C2",
                                    activeforeground=t["fg"], relief="flat", height=2,
                                    command=self.toggle_pause, state="disabled")
         self.pause_btn.pack(fill="x", padx=22, pady=4)
