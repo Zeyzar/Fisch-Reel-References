@@ -20,12 +20,12 @@ LOG_PATH = APP_DIR / "fisch_multi_rod.log"
 logging.basicConfig(filename=LOG_PATH, level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 
-CAST_HOLD_SECONDS = 0.55  # shorter cast tap; adjust if a rod needs a longer charge
+CAST_HOLD_SECONDS = 0.35  # quicker cast tap; verify cast power in-game
 MIN_CONTROL_CONFIDENCE = 0.14  # accept weaker but plausible marker reads  # uncertain marker reads must never drive the reel
 FRAME_DELAY_SECONDS = 0.025
 MARKER_LOST_RELEASE_SECONDS = 1.10  # tolerate brief marker flicker without dropping input
-REEL_END_SECONDS = 9.5  # tolerate brief zone-detection dropouts  # wait through brief detector dropouts before deciding a catch ended
-RECAST_PAUSE_SECONDS = 1.0
+REEL_END_SECONDS = 1.25  # quick recast after the reel zone has stayed absent
+RECAST_PAUSE_SECONDS = 0.15
 MAX_PREDICTION_SECONDS = 0.18
 
 from passive_tracker import PinionNoteTracker
@@ -543,7 +543,7 @@ class FischAutoApp:
                             self._release()
                             self.reel_count += 1
                             self.messages.put(("__REEL_COUNT__", ""))
-                            self.set_status("Zona reel hilang stabil; bersiap cast ulang", "#15803d")
+                            self.set_status("CATCH SELESAI — cast ulang segera…", "#15803d")
                             state = "RECAST_WAIT"
                             state_since = now
                             last_seen = None
