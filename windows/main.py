@@ -147,14 +147,22 @@ class FischAutoApp:
     def __init__(self) -> None:
         self.root = tk.Tk()
         self.root.title("Zebo Fisch • Reel Assistant")
-        self.root.geometry("500x440")
-        self.root.resizable(False, False)
+        self.root.minsize(520, 650)
+        # Resizable window with enough room for every control; no fixed-height clipping.
+        self.root.geometry("560x700")
+        self.root.minsize(520, 650)
+        self.root.resizable(True, True)
         self.theme = {
             "bg": "#F4F1E7", "panel": "#E7EBDD", "panel2": "#D8E2D2",
             "fg": "#183B2B", "muted": "#607567", "accent": "#245B3F",
             "accent_active": "#347653", "danger_bg": "#F2DEDA", "danger_fg": "#8C302A",
         }
         self.root.configure(bg=self.theme["bg"])
+        self.root.update_idletasks()
+        # Keep the full control panel on-screen on typical Windows displays.
+        screen_h = self.root.winfo_screenheight()
+        if screen_h >= 720:
+            self.root.geometry("560x680")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
         self.detector = ReelDetector()
@@ -232,7 +240,9 @@ class FischAutoApp:
         self.reel_label = tk.Label(stats, text="Reel selesai: 0", font=("Segoe UI", 10, "bold"), bg=t["bg"], fg=t["fg"])
         self.reel_label.pack(side="right")
         tk.Label(self.root, text="F8 = jeda/lanjut    •    F9 = stop darurat",
-                 font=("Segoe UI", 9), bg=t["bg"], fg=t["muted"]).pack(pady=(8, 0))
+                 font=("Segoe UI", 9), bg=t["bg"], fg=t["muted"]).pack(pady=(10, 14))
+        tk.Label(self.root, text="Tarik sudut jendela untuk mengubah ukuran • tombol maximize tersedia",
+                 font=("Segoe UI", 8), bg=t["bg"], fg=t["muted"]).pack(pady=(0, 8))
 
     def set_status(self, text: str, color: str = "#334155") -> None:
         self.messages.put((text, color))
