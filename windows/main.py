@@ -20,12 +20,12 @@ LOG_PATH = APP_DIR / "fisch_multi_rod.log"
 logging.basicConfig(filename=LOG_PATH, level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 
-CAST_HOLD_SECONDS = 0.35  # quicker cast tap; verify cast power in-game
+CAST_HOLD_SECONDS = 0.35  # fast cast tap retained from the newer build
 MIN_CONTROL_CONFIDENCE = 0.14  # accept weaker but plausible marker reads  # uncertain marker reads must never drive the reel
 FRAME_DELAY_SECONDS = 0.025
 MARKER_LOST_RELEASE_SECONDS = 1.10  # tolerate brief marker flicker without dropping input
-REEL_END_SECONDS = 1.25  # quick recast after the reel zone has stayed absent
-RECAST_PAUSE_SECONDS = 0.15
+REEL_END_SECONDS = 3.2  # Dec 7 catch-end confirmation to avoid false recasts
+RECAST_PAUSE_SECONDS = 0.15  # short transition after catch-end confirmation
 MAX_PREDICTION_SECONDS = 0.18
 
 from passive_tracker import PinionNoteTracker
