@@ -20,7 +20,6 @@ LOG_PATH = APP_DIR / "fisch_multi_rod.log"
 logging.basicConfig(filename=LOG_PATH, level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 
-CAST_HOLD_SECONDS = 0.35  # quicker cast tap; verify cast power in-game
 MIN_CONTROL_CONFIDENCE = 0.14  # accept weaker but plausible marker reads  # uncertain marker reads must never drive the reel
 FRAME_DELAY_SECONDS = 0.025
 MARKER_LOST_RELEASE_SECONDS = 0.42  # tolerate brief marker flicker without dropping input
@@ -164,7 +163,7 @@ class FischAutoApp:
         self.cast_label = tk.Label(stats, text="Manual casts: —", font=("Segoe UI", 8, "bold"),
                                    bg=t["bg"], fg=t["fg"])
         self.cast_label.pack(side="left")
-        self.reel_label = tk.Label(stats, text="Confirmed catches: 0", font=("Segoe UI", 8, "bold"),
+        self.reel_label = tk.Label(stats, text="Verified catches: 0", font=("Segoe UI", 8, "bold"),
                                    bg=t["bg"], fg=t["fg"])
         self.reel_label.pack(side="right")
         tk.Label(self.root, text="Manual cast/shake • F8 pause • F9 stop • F10 confirm verified catch",
@@ -222,7 +221,7 @@ class FischAutoApp:
         self.set_status("Menghentikan worker… input mouse dilepas.", "#991b1b")
 
     def confirm_next_cast(self) -> None:
-        if not self.running:
+        if not self.running or self.phase != "NEEDS_CONFIRMATION":
             return
         self.confirm_event.set()
         self.confirm_btn.config(state="disabled")
@@ -249,29 +248,6 @@ class FischAutoApp:
             elif not hold and self.button_down:
                 self.mouse.release(mouse.Button.left)
                 self.button_down = False
-
-    def _cast(self, monitor: dict) -> bool:
-        try:
-            self._release()
-            with self.input_lock:
-                if self.stop_event.is_set() or self.paused:
-                    return False
-                self.mouse.position = (monitor["left"] + monitor["width"] // 2,
-                                       monitor["top"] + monitor["height"] // 2)
-                self.mouse.press(mouse.Button.left)
-                self.button_down = True
-            if self.stop_event.wait(CAST_HOLD_SECONDS):
-                self._release()
-                return False
-            self._release()
-            self.cast_count += 1
-            self.messages.put((f"CAST #{self.cast_count} — menunggu ikan…", "#1d4ed8"))
-            return True
-        except Exception:
-            logging.exception("Cast input failed")
-            self._release()
-            self.set_status("Input mouse gagal. Pastikan Roblox terbuka dan fokus.", "#991b1b")
-            return False
 
     def _control_reel(self, det: Detection, width: int, now: float,
                       last_target: Optional[float], last_time: Optional[float],
@@ -354,52 +330,6 @@ class FischAutoApp:
                         continue
 
                     now = time.monotonic()
-                    if state == "CAST":
-                        self.phase = "CAST"
-                        if not self._cast(mon):
-                            break
-                        state = "WAIT_BITE"
-                        state_since = time.monotonic()
-                        last_seen = None
-                        last_marker_seen = None
-                        last_target = None
-                        last_time = None
-                        velocity = 0.0
-                        continue
-
-                    try:
-                        frame = np.array(sct.grab(capture))
-                        det = self.detector.detect(frame)
-                        selected_mode = self.selected_mode
-                        note_x = None
-                        if selected_mode == "Pinion Aria (Experimental)" and state == "REEL":
-                            note_frame = np.array(sct.grab(full_capture))
-                            note_x = note_tracker.update(note_frame)
-                        consecutive_capture_errors = 0
-                    except Exception as capture_error:
-                        consecutive_capture_errors += 1
-                        logging.exception("Temporary screen capture/detection error (%s/10)",
-                                          consecutive_capture_errors)
-                        self._release()
-                        self.set_status(
-                            f"CAPTURE TERGANGGU ({consecutive_capture_errors}/10) — mencoba pulih…",
-                            "#a16207")
-                        if consecutive_capture_errors >= 10:
-                            raise RuntimeError(f"Screen capture gagal 10 kali: {capture_error}") from capture_error
-                        if self.stop_event.wait(0.25):
-                            break
-                        continue
-                    now = time.monotonic()
-                    if (det is None or det.fish_x is None) and (now - last_debug_dump >= 2.0):
-                        try:
-                            debug_dir = APP_DIR / "debug"
-                            debug_dir.mkdir(parents=True, exist_ok=True)
-                            stamp = time.strftime("%Y%m%d-%H%M%S")
-                            cv2.imwrite(str(debug_dir / f"reel-{stamp}.jpg"), frame)
-                            last_debug_dump = now
-                        except Exception:
-                            logging.exception("Debug screenshot save failed")
-
                     if state == "WAIT_BITE":
                         self.phase = "WAIT_BITE"
                         if det is not None and det.fish_x is not None and det.marker_confidence >= 0.18:
@@ -486,6 +416,7 @@ class FischAutoApp:
                         elif last_seen is not None and now - last_seen >= REEL_END_SECONDS:
                             self._release()
                             state = "NEEDS_CONFIRMATION"
+                            self.phase = "NEEDS_CONFIRMATION"
                             state_since = now
                             last_seen = None
                             last_marker_seen = None
@@ -514,11 +445,6 @@ class FischAutoApp:
                             last_time = None
                             velocity = 0.0
                             progress_full_frames = 0
-
-                    elif state == "RECAST_WAIT":
-                        self.phase = "RECAST_WAIT"
-                        if now - state_since >= RECAST_PAUSE_SECONDS:
-                            state = "CAST"
 
                     elapsed = time.monotonic() - now
                     time.sleep(max(0.005, FRAME_DELAY_SECONDS - elapsed))
@@ -563,7 +489,7 @@ class FischAutoApp:
             except queue.Empty:
                 break
             if msg == "__REEL_COUNT__":
-                self.reel_label.config(text=f"Confirmed catches: {self.reel_count}")
+                self.reel_label.config(text=f"Verified catches: {self.reel_count}")
             elif msg == "__NEEDS_CONFIRMATION__":
                 self.confirm_btn.config(state="normal")
                 self.root.deiconify()
