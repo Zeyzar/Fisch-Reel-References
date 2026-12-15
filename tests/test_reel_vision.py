@@ -17,7 +17,7 @@ def synthetic_frame(marker_x: int = 540, progress: float = 0.55) -> np.ndarray:
     cv2.rectangle(frame, (80, 160), (1200, 186), (22, 24, 28, 255), -1)
     cv2.rectangle(frame, (390, 161), (660, 185), (238, 238, 238, 255), -1)
     # Narrow desaturated vertical fish marker attached to the track.
-    cv2.rectangle(frame, (marker_x - 3, 92), (marker_x + 3, 171), (118, 135, 150, 255), -1)
+    cv2.rectangle(frame, (marker_x - 3, 92), (marker_x + 3, 171), (145, 130, 110, 255), -1)
     # Separate progress rail below the reel track.
     cv2.rectangle(frame, (260, 220), (1080, 227), (25, 25, 28, 255), -1)
     fill_end = 260 + int(820 * progress)
