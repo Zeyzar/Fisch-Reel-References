@@ -51,6 +51,16 @@ class ReelVisionTests(unittest.TestCase):
         self.assertLess(low.progress, high.progress)
         self.assertAlmostEqual(low.width, high.width, delta=2)
 
+    def test_progress_meter_is_tracked_separately(self):
+        low = ReelDetector().detect(synthetic_frame(progress=0.15))
+        high = ReelDetector().detect(synthetic_frame(progress=0.85))
+        self.assertIsNotNone(low)
+        self.assertIsNotNone(high)
+        self.assertIsNotNone(low.progress)
+        self.assertIsNotNone(high.progress)
+        self.assertLess(low.progress, high.progress)
+        self.assertAlmostEqual(low.width, high.width, delta=2)
+
     def test_empty_frame_is_not_a_detection(self):
         blank = np.full((320, 1280, 4), (120, 120, 120, 255), dtype=np.uint8)
         self.assertIsNone(ReelDetector().detect(blank))
