@@ -1,0 +1,5 @@
+Fisch Reel Precision Windows
+Version: 1.0.0
+Build date: 2026-12-15
+Base commit: 3215ac27dea488e222499180b605e2557dc8c3f2
+Branch: feature/reel-precision-windows-20261215-v1
