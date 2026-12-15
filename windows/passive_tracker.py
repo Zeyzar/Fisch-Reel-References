@@ -16,11 +16,7 @@ class NoteObservation:
 
 
 class PinionNoteTracker:
-    """Experimental visual note tracker.
-
-    Note disappearance is NOT treated as proof of a successful input. The
-    tracker only reports a current visual candidate and confidence.
-    """
+    """Experimental visual note tracker; never infers success from disappearance."""
 
     def __init__(self) -> None:
         self.last_note: Optional[NoteObservation] = None
@@ -29,28 +25,24 @@ class PinionNoteTracker:
 
     @property
     def resonance(self) -> bool:
-        # No reliable visual evidence currently verifies Resonance completion.
+        # There is no reliable screen-only confirmation of Resonance completion yet.
         return False
 
     @property
     def success_count(self) -> int:
-        # Kept for compatibility with the UI; intentionally never inferred.
+        # Compatibility-only: no success is inferred from visual disappearance.
         return 0
 
     def _candidates(self, bgra: np.ndarray) -> list[NoteObservation]:
-        if bgra is None or bgra.size == 0:
-            return []
-        if bgra.ndim != 3 or bgra.shape[2] not in (3, 4):
+        if bgra is None or bgra.size == 0 or bgra.ndim != 3 or bgra.shape[2] not in (3, 4):
             return []
         bgr = cv2.cvtColor(bgra, cv2.COLOR_BGRA2BGR) if bgra.shape[2] == 4 else bgra
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
         h, w = hsv.shape[:2]
         mask = cv2.inRange(
-            hsv,
-            np.array([105, 55, 170], dtype=np.uint8),
-            np.array([175, 255, 255], dtype=np.uint8),
+            hsv, np.array([105, 55, 170], np.uint8), np.array([175, 255, 255], np.uint8)
         )
-        mask[: int(h * 0.07), :] = 0
+        mask[:int(h * 0.07), :] = 0
         mask[int(h * 0.82):, :] = 0
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
         mask = cv2.dilate(mask, np.ones((2, 2), np.uint8), iterations=1)
@@ -84,7 +76,6 @@ class PinionNoteTracker:
             if now - self._lost_since >= 0.20:
                 self.last_note = None
             return None
-
         if self.last_note is None:
             chosen = max(candidates, key=lambda item: item.confidence)
         else:
