@@ -32,6 +32,7 @@ DEBUG_SAVE_INTERVAL_SECONDS = 3.0
 MAX_PREDICTION_SECONDS = 0.065
 
 from passive_tracker import PinionNoteTracker
+from reel_safety import requires_catch_confirmation, should_recast
 
 AUTO_PROFILE = {"control": None, "resilience": None, "verified": False}
 
@@ -579,7 +580,7 @@ class FischAutoApp:
                             if now - last_debug_saved >= DEBUG_SAVE_INTERVAL_SECONDS:
                                 self._save_debug_frame(frame, "reel-zone-missing")
                                 last_debug_saved = now
-                            if last_seen is not None and now - last_seen >= REEL_END_SECONDS:
+                            if last_seen is not None and requires_catch_confirmation(now - last_seen, REEL_END_SECONDS):
                                 self._release()
                                 state = "NEEDS_CONFIRMATION"
                                 self.phase = state
@@ -593,7 +594,7 @@ class FischAutoApp:
                     elif state == "NEEDS_CONFIRMATION":
                         self.phase = "NEEDS_CONFIRMATION"
                         self._release()
-                        if self.confirm_catch_event.is_set():
+                        if should_recast(state, self.confirm_catch_event.is_set()):
                             self.confirm_catch_event.clear()
                             self.reel_count += 1
                             self.messages.put(("__REEL_COUNT__", ""))
