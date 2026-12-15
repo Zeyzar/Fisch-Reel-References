@@ -7,6 +7,7 @@ from pathlib import Path
 
 import cv2
 import mss
+import numpy as np
 
 
 def main() -> int:
@@ -40,13 +41,7 @@ def main() -> int:
             }
             while True:
                 frame = sct.grab(region)
-                image = cv2.cvtColor(
-                    cv2.cvtColor(
-                        __import__("numpy").array(frame),
-                        cv2.COLOR_BGRA2BGR,
-                    ),
-                    cv2.COLOR_BGR2RGB,
-                )
+                image = cv2.cvtColor(np.array(frame), cv2.COLOR_BGRA2BGR)
                 stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
                 path = args.output / f"diagnostic-{stamp}.png"
                 if not cv2.imwrite(str(path), image):
