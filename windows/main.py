@@ -6,6 +6,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from datetime import datetime
 from typing import Optional
 
 import cv2
@@ -16,7 +17,8 @@ from tkinter import ttk
 from pynput import keyboard, mouse
 
 APP_DIR = Path(__file__).resolve().parent
-LOG_PATH = APP_DIR / "fisch_multi_rod.log"
+LOG_PATH = APP_DIR / "fisch_precision_v1.log"
+DEBUG_DIR = APP_DIR / "debug"
 logging.basicConfig(filename=LOG_PATH, level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -24,9 +26,10 @@ CAST_HOLD_SECONDS = 0.35  # quicker cast tap; verify cast power in-game
 MIN_CONTROL_CONFIDENCE = 0.14  # accept weaker but plausible marker reads  # uncertain marker reads must never drive the reel
 FRAME_DELAY_SECONDS = 0.025
 MARKER_LOST_RELEASE_SECONDS = 1.10  # tolerate brief marker flicker without dropping input
-REEL_END_SECONDS = 1.25  # quick recast after the reel zone has stayed absent
-RECAST_PAUSE_SECONDS = 0.15
-MAX_PREDICTION_SECONDS = 0.18
+REEL_END_SECONDS = 1.25  # absence triggers manual catch verification, never an automatic recast
+RECAST_PAUSE_SECONDS = 0.45
+DEBUG_SAVE_INTERVAL_SECONDS = 3.0
+MAX_PREDICTION_SECONDS = 0.065
 
 from passive_tracker import PinionNoteTracker
 
@@ -147,10 +150,10 @@ class FischAutoApp:
     def __init__(self) -> None:
         self.root = tk.Tk()
         self.root.title("Zebo Fisch • Reel Assistant")
-        self.root.minsize(520, 650)
-        # Resizable window with enough room for every control; no fixed-height clipping.
-        self.root.geometry("560x700")
-        self.root.minsize(520, 650)
+        self.root.minsize(460, 560)
+        # Compact, resizable panel for common laptop displays.
+        self.root.geometry("500x610")
+        self.root.minsize(460, 560)
         self.root.resizable(True, True)
         self.theme = {
             "bg": "#F4F1E7", "panel": "#E7EBDD", "panel2": "#D8E2D2",
@@ -161,14 +164,14 @@ class FischAutoApp:
         self.root.update_idletasks()
         # Keep the full control panel on-screen on typical Windows displays.
         screen_h = self.root.winfo_screenheight()
-        if screen_h >= 720:
-            self.root.geometry("560x680")
+        if screen_h >= 650:
+            self.root.geometry("500x610")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
         self.detector = ReelDetector()
         self.mode_var = tk.StringVar(value="Normal Reel")
         self.current_profile = dict(AUTO_PROFILE)
-        self.detected_control_class = "MENUNGGU DETEKSI"
+        self.detected_control_class = "TRACK BELUM TERDETEKSI"
         self.mouse = mouse.Controller()
         self.input_lock = threading.RLock()
         self.active_profile = dict(self.current_profile)
@@ -176,6 +179,9 @@ class FischAutoApp:
         self.events: queue.Queue[str] = queue.Queue()
         self.messages: queue.Queue[tuple[str, str]] = queue.Queue()
         self.stop_event = threading.Event()
+        self.confirm_catch_event = threading.Event()
+        self.note_hit_event = threading.Event()
+        self.note_miss_event = threading.Event()
         self.worker: Optional[threading.Thread] = None
         self.running = False
         self.paused = False
@@ -185,6 +191,9 @@ class FischAutoApp:
         self.phase = "IDLE"
 
         self.listener = keyboard.GlobalHotKeys({
+            "<f5>": lambda: self.events.put("note-miss"),
+            "<f6>": lambda: self.events.put("confirm-catch"),
+            "<f7>": lambda: self.events.put("note-hit"),
             "<f8>": lambda: self.events.put("pause"),
             "<f9>": lambda: self.events.put("stop"),
         })
@@ -219,30 +228,37 @@ class FischAutoApp:
                                font=("Segoe UI", 10, "bold"), bg=t["panel2"], fg=t["fg"],
                                relief="flat", padx=10, pady=12, wraplength=420)
         self.status.pack(fill="x", padx=22, pady=(0, 12))
-        self.start_btn = tk.Button(self.root, text="MULAI AUTO CAST + REEL", font=("Segoe UI", 12, "bold"),
-                                   bg=t["accent"], fg="#06231f", activebackground=t["accent_active"],
-                                   activeforeground="#F4F1E7", relief="flat", height=2, command=self.start)
-        self.start_btn.pack(fill="x", padx=22, pady=4)
-        self.pause_btn = tk.Button(self.root, text="JEDA / LANJUT (F8)", font=("Segoe UI", 10, "bold"),
+        self.start_btn = tk.Button(self.root, text="START • CAST + REEL", font=("Segoe UI", 10, "bold"),
+                                   bg=t["accent"], fg="#F4F1E7", activebackground=t["accent_active"],
+                                   activeforeground="#F4F1E7", relief="flat", height=1, command=self.start)
+        self.start_btn.pack(fill="x", padx=22, pady=3)
+        self.pause_btn = tk.Button(self.root, text="PAUSE / RESUME (F8)", font=("Segoe UI", 9, "bold"),
                                    bg=t["panel2"], fg=t["fg"], activebackground="#C4D1C2",
-                                   activeforeground=t["fg"], relief="flat", height=2,
+                                   activeforeground=t["fg"], relief="flat", height=1,
                                    command=self.toggle_pause, state="disabled")
-        self.pause_btn.pack(fill="x", padx=22, pady=4)
-        self.stop_btn = tk.Button(self.root, text="STOP SEKARANG (F9)", font=("Segoe UI", 10, "bold"),
+        self.pause_btn.pack(fill="x", padx=22, pady=3)
+        self.stop_btn = tk.Button(self.root, text="EMERGENCY STOP (F9)", font=("Segoe UI", 9, "bold"),
                                   bg=t["danger_bg"], fg=t["danger_fg"], activebackground="#633039",
-                                  activeforeground=t["danger_fg"], relief="flat", height=2,
+                                  activeforeground=t["danger_fg"], relief="flat", height=1,
                                   command=self.stop, state="disabled")
-        self.stop_btn.pack(fill="x", padx=22, pady=4)
+        self.stop_btn.pack(fill="x", padx=22, pady=3)
+        self.confirm_btn = tk.Button(self.root, text="CONFIRM CATCH & CONTINUE (F6)",
+                                     font=("Segoe UI", 8, "bold"), bg=t["panel2"], fg=t["fg"],
+                                     activebackground="#C4D1C2", relief="flat", height=1,
+                                     command=self.confirm_catch, state="disabled")
+        self.confirm_btn.pack(fill="x", padx=22, pady=3)
         stats = tk.Frame(self.root, bg=t["bg"])
         stats.pack(fill="x", padx=24, pady=(10, 2))
         self.cast_label = tk.Label(stats, text="Cast: 0", font=("Segoe UI", 10, "bold"), bg=t["bg"], fg=t["fg"])
         self.cast_label.pack(side="left")
         self.reel_label = tk.Label(stats, text="Reel selesai: 0", font=("Segoe UI", 10, "bold"), bg=t["bg"], fg=t["fg"])
         self.reel_label.pack(side="right")
-        tk.Label(self.root, text="F8 = jeda/lanjut    •    F9 = stop darurat",
-                 font=("Segoe UI", 9), bg=t["bg"], fg=t["muted"]).pack(pady=(10, 14))
-        tk.Label(self.root, text="Tarik sudut jendela untuk mengubah ukuran • tombol maximize tersedia",
-                 font=("Segoe UI", 8), bg=t["bg"], fg=t["muted"]).pack(pady=(0, 8))
+        tk.Label(self.root, text="F5 = note miss • F6 = confirm catch • F7 = note hit",
+                 font=("Segoe UI", 8), bg=t["bg"], fg=t["muted"]).pack(pady=(7, 2))
+        tk.Label(self.root, text="F8 = pause/resume • F9 = emergency stop • shake: manual",
+                 font=("Segoe UI", 8), bg=t["bg"], fg=t["muted"]).pack(pady=(0, 2))
+        tk.Label(self.root, text="Compact • resizable • screen-based",
+                 font=("Segoe UI", 8), bg=t["bg"], fg=t["muted"]).pack(pady=(0, 6))
 
     def set_status(self, text: str, color: str = "#334155") -> None:
         self.messages.put((text, color))
@@ -253,6 +269,10 @@ class FischAutoApp:
             self.set_status("Worker sebelumnya masih berhenti; tunggu sebentar.", "#a16207")
             return
         self.stop_event.clear()
+        self.confirm_catch_event.clear()
+        self.note_hit_event.clear()
+        self.note_miss_event.clear()
+        self.confirm_btn.config(state="disabled")
         self.active_profile = dict(self.current_profile)
         self.selected_mode = self.mode_var.get()
         self.running = True
@@ -292,6 +312,27 @@ class FischAutoApp:
         self.pause_btn.config(state="disabled")
         self.stop_btn.config(state="disabled")
         self.set_status("Menghentikan worker… input mouse dilepas.", "#991b1b")
+
+    def confirm_catch(self) -> None:
+        if not self.running:
+            return
+        self.confirm_catch_event.set()
+        self.confirm_btn.config(state="disabled")
+        try:
+            self.root.iconify()
+        except Exception:
+            pass
+
+    def _save_debug_frame(self, frame: np.ndarray, label: str) -> None:
+        try:
+            DEBUG_DIR.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            path = DEBUG_DIR / f"{stamp}-{label}.png"
+            bgr = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+            cv2.imwrite(str(path), bgr)
+            logging.info("debug_frame=%s phase=%s", path.name, self.phase)
+        except Exception:
+            logging.exception("Could not save debug frame")
 
     def _release(self) -> None:
         with self.input_lock:
@@ -340,33 +381,22 @@ class FischAutoApp:
     def _control_reel(self, det: Detection, width: int, now: float,
                       last_target: Optional[float], last_time: Optional[float],
                       velocity: float, last_switch: float) -> tuple[Optional[float], Optional[float], float, float]:
-        # Provisional scale estimate from detected reel-zone width.
-        # The player control rectangle itself is not segmented yet.
-        zone_ratio = det.width / max(1.0, float(width))
-        if zone_ratio < 0.34:
-            control_class, resilience_factor = "KECIL", 0.35
-        elif zone_ratio < 0.62:
-            control_class, resilience_factor = "SEDANG", 0.50
-        else:
-            control_class, resilience_factor = "BESAR", 0.68
-        if control_class != self.detected_control_class:
-            self.detected_control_class = control_class
-            self.messages.put((f"CONTROL {control_class} • auto-scale (beta)", "#20c9b0"))
+        # This prototype does not yet identify the white control rectangle
+        # independently. Avoid interpreting the green track width as rod Control
+        # or Resilience; keep steering conservative until calibrated screenshots exist.
+        if det.fish_x is None:
+            return last_target, last_time, velocity, last_switch
 
         if last_target is not None and last_time is not None:
-            dt = max(0.008, now - last_time)
+            dt = max(0.008, min(0.20, now - last_time))
             raw = (det.fish_x - last_target) / dt
-            raw = max(-1800.0, min(1800.0, raw))
-            smoothing = 0.30 + 0.42 * resilience_factor
-            velocity = smoothing * velocity + (1.0 - smoothing) * raw
+            raw = max(-1600.0, min(1600.0, raw))
+            velocity = 0.68 * velocity + 0.32 * raw
 
-        # Small bars need a much tighter deadband and shorter prediction lead.
-        lead_seconds = min(0.095, 0.035 + (1.0 - resilience_factor) * 0.055)
+        lead_seconds = min(MAX_PREDICTION_SECONDS, 0.055)
         predicted = max(0.0, min(float(width - 1), det.fish_x + velocity * lead_seconds))
         error = predicted - det.center
-        observed_bar_ratio = max(0.01, det.width / max(1.0, float(width)))
-        deadband = max(1.8, min(6.0, det.width * (0.018 + observed_bar_ratio * 0.012)))
-        desired: Optional[bool] = None
+        deadband = max(2.0, min(4.5, float(width) * 0.003))
         if error > deadband:
             desired = True
         elif error < -deadband:
@@ -374,13 +404,7 @@ class FischAutoApp:
         else:
             desired = self.button_down
 
-        edge = max(2.0, det.width * 0.045)
-        if det.fish_x > det.zone_right - edge:
-            desired = True
-        elif det.fish_x < det.zone_left + edge:
-            desired = False
-
-        min_switch_interval = 0.045 + resilience_factor * 0.025  # reduce rapid direction flicker
+        min_switch_interval = 0.045
         if desired != self.button_down and now - last_switch >= min_switch_interval:
             self._set_hold(desired)
             last_switch = now
@@ -417,6 +441,7 @@ class FischAutoApp:
                 last_ui = 0.0
                 last_detail = ""
                 consecutive_capture_errors = 0
+                last_debug_saved = 0.0
 
                 while not self.stop_event.is_set():
                     if self.paused:
@@ -446,6 +471,17 @@ class FischAutoApp:
                         if selected_mode == "Pinion Aria (Experimental)" and state == "REEL":
                             note_frame = np.array(sct.grab(full_capture))
                             note_x = note_tracker.update(note_frame)
+                            if self.note_hit_event.is_set():
+                                confirmed = note_tracker.confirm_hit()
+                                self.note_hit_event.clear()
+                                self.set_status(
+                                    "PINION NOTE HIT confirmed manually" if confirmed
+                                    else "PINION NOTE HIT not confirmed: no recent note cue",
+                                    "#15803d" if confirmed else "#a16207")
+                            if self.note_miss_event.is_set():
+                                note_tracker.confirm_miss()
+                                self.note_miss_event.clear()
+                                self.set_status("PINION NOTE MISS — note streak reset", "#a16207")
                         consecutive_capture_errors = 0
                     except Exception as capture_error:
                         consecutive_capture_errors += 1
@@ -539,17 +575,33 @@ class FischAutoApp:
                                 if now - last_ui >= 1.0:
                                     self.set_status("REEL terlihat; marker belum stabil, mempertahankan tracking", "#a16207")
                                     last_ui = now
-                        elif last_seen is not None and now - last_seen >= REEL_END_SECONDS:
-                            self._release()
+                        elif det is None:
+                            if now - last_debug_saved >= DEBUG_SAVE_INTERVAL_SECONDS:
+                                self._save_debug_frame(frame, "reel-zone-missing")
+                                last_debug_saved = now
+                            if last_seen is not None and now - last_seen >= REEL_END_SECONDS:
+                                self._release()
+                                state = "NEEDS_CONFIRMATION"
+                                self.phase = state
+                                state_since = now
+                                self.confirm_catch_event.clear()
+                                logging.warning("reel_zone_missing -> NEEDS_CONFIRMATION")
+                                self.messages.put(("__NEEDS_CONFIRMATION__", ""))
+                            elif last_marker_seen is not None and now - last_marker_seen >= MARKER_LOST_RELEASE_SECONDS:
+                                self._release()
+
+                    elif state == "NEEDS_CONFIRMATION":
+                        self.phase = "NEEDS_CONFIRMATION"
+                        self._release()
+                        if self.confirm_catch_event.is_set():
+                            self.confirm_catch_event.clear()
                             self.reel_count += 1
                             self.messages.put(("__REEL_COUNT__", ""))
-                            self.set_status("CATCH SELESAI — cast ulang segera…", "#15803d")
+                            logging.info("catch manually confirmed; confirmed_catches=%s", self.reel_count)
                             state = "RECAST_WAIT"
                             state_since = now
                             last_seen = None
                             last_marker_seen = None
-                        elif last_marker_seen is not None and now - last_marker_seen >= MARKER_LOST_RELEASE_SECONDS:
-                            self._release()
 
                     elif state == "RECAST_WAIT":
                         self.phase = "RECAST_WAIT"
@@ -572,6 +624,7 @@ class FischAutoApp:
         self.running = False
         self.paused = False
         self.phase = "IDLE"
+        self.confirm_btn.config(state="disabled")
         self.start_btn.config(state="normal")
         self.mode_box.config(state="readonly")
         self.pause_btn.config(state="disabled", text="JEDA / LANJUT (F8)")
@@ -590,6 +643,12 @@ class FischAutoApp:
                 self.toggle_pause()
             elif event == "stop":
                 self.stop()
+            elif event == "confirm-catch":
+                self.confirm_catch()
+            elif event == "note-hit":
+                self.note_hit_event.set()
+            elif event == "note-miss":
+                self.note_miss_event.set()
         while True:
             try:
                 msg, color = self.messages.get_nowait()
@@ -597,6 +656,13 @@ class FischAutoApp:
                 break
             if msg == "__REEL_COUNT__":
                 self.reel_label.config(text=f"Reel selesai: {self.reel_count}")
+            elif msg == "__NEEDS_CONFIRMATION__":
+                self.confirm_btn.config(state="normal")
+                self.root.deiconify()
+                self.root.lift()
+                self.status.config(
+                    text="REEL AREA HILANG — verifikasi hasil di game, lalu tekan F6 untuk lanjut.",
+                    fg="#a16207")
             elif msg == "__FINISH__":
                 self.finish_worker()
             else:
