@@ -48,8 +48,9 @@ jobs:
       - name: Publish exact ZIP asset
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: fisch-reel-precision-20261215-v0.1.0-src-c1089713
+          tag_name: fisch-reel-precision-20261215-v0.1.0-verified-3f4fbe52
           name: Fisch Reel Precision Windows 0.1.0
+          target_commitish: ${{ github.sha }}
           body_path: RELEASE-NOTES.md
           files: Fisch-Reel-Precision-Windows-20261215-v0.1.0.zip
         env:
