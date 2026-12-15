@@ -20,6 +20,11 @@ jobs:
         run: python -m compileall -q windows tests
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
+      - name: Remove Python cache files
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path windows, tests -Directory -Recurse -Filter "__pycache__" | Remove-Item -Recurse -Force
+          Get-ChildItem -Path windows, tests -File -Recurse -Include "*.pyc", "*.pyo" | Remove-Item -Force
       - name: Build uniquely named ZIP
         shell: pwsh
         run: |
