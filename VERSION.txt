@@ -1,0 +1,6 @@
+Fisch Reel Precision
+Version: 0.1.0
+Build date: 2026-12-15
+Base commit: 3215ac27dea488e222499180b605e2557dc8c3f2
+Branch: release/fisch-reel-precision-20261215-v0.1.0
+Status: Prototype; not live-game validated
