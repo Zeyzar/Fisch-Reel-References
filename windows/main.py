@@ -304,9 +304,16 @@ class FischAutoApp:
                 screen_w, screen_h = int(mon["width"]), int(mon["height"])
                 cap_top = int(screen_h * 0.60)
                 cap_bottom = int(screen_h * 0.94)
-                capture = {"left": mon["left"], "top": mon["top"] + cap_top,
-                           "width": screen_w, "height": max(80, cap_bottom - cap_top)}
-                full_capture = {"left": mon["left"], "top": mon["top"], "width": screen_w, "height": screen_h}
+                capture = {
+                    "left": mon["left"],
+                    "top": mon["top"] + cap_top,
+                    "width": screen_w,
+                    "height": max(80, cap_bottom - cap_top),
+                }
+                full_capture = {
+                    "left": mon["left"], "top": mon["top"],
+                    "width": screen_w, "height": screen_h,
+                }
 
                 state = "WAIT_BITE"
                 state_since = time.monotonic()
@@ -329,90 +336,149 @@ class FischAutoApp:
                         time.sleep(0.06)
                         continue
 
+                    try:
+                        frame = np.array(sct.grab(capture))
+                        det = self.detector.detect(frame)
+                        selected_mode = self.selected_mode
+                        note_x = None
+                        if selected_mode == "Pinion Aria (Experimental)" and state == "REEL":
+                            note_frame = np.array(sct.grab(full_capture))
+                            note_x = note_tracker.update(note_frame)
+                        consecutive_capture_errors = 0
+                    except Exception as capture_error:
+                        consecutive_capture_errors += 1
+                        logging.exception(
+                            "Temporary screen capture/detection error (%s/10)",
+                            consecutive_capture_errors
+                        )
+                        self._release()
+                        self.set_status(
+                            f"CAPTURE TERGANGGU ({consecutive_capture_errors}/10) — mencoba pulih…",
+                            "#a16207"
+                        )
+                        if consecutive_capture_errors >= 10:
+                            raise RuntimeError(
+                                f"Screen capture gagal 10 kali: {capture_error}"
+                            ) from capture_error
+                        if self.stop_event.wait(0.25):
+                            break
+                        continue
+
                     now = time.monotonic()
+                    marker_missing = det is None or det.fish_x is None
+                    if marker_missing and now - last_debug_dump >= 2.0:
+                        try:
+                            debug_dir = APP_DIR / "debug"
+                            debug_dir.mkdir(parents=True, exist_ok=True)
+                            stamp = time.strftime("%Y%m%d-%H%M%S")
+                            cv2.imwrite(str(debug_dir / f"reel-{stamp}.jpg"), frame)
+                            last_debug_dump = now
+                        except Exception:
+                            logging.exception("Debug screenshot save failed")
+
                     if state == "WAIT_BITE":
                         self.phase = "WAIT_BITE"
-                        if det is not None and det.fish_x is not None and det.marker_confidence >= 0.18:
+                        if (
+                            det is not None
+                            and det.fish_x is not None
+                            and det.confidence >= MIN_CONTROL_CONFIDENCE
+                            and det.marker_confidence >= 0.18
+                        ):
                             state = "REEL"
                             state_since = now
                             last_seen = now
-                            last_marker_seen = now if det.fish_x is not None else None
+                            last_marker_seen = now
                             last_switch = 0.0
                             last_target = None
                             last_time = None
                             velocity = 0.0
                             progress_full_frames = 0
-                            self.set_status("REEL TERDEKSI — tracking white control slider + fish marker", "#15803d")
+                            last_target_kind = "fish"
+                            self.set_status(
+                                "REEL TERDETEKSI — tracking white control slider + fish marker",
+                                "#15803d"
+                            )
                             continue
                         if now - last_ui >= 2.0:
-                            self.set_status(f"MENUNGGU BITE — {int(now - state_since)} detik", "#1d4ed8")
+                            self.set_status(
+                                f"MENUNGGU BITE — {int(now - state_since)} detik",
+                                "#1d4ed8"
+                            )
                             last_ui = now
 
                     elif state == "REEL":
                         self.phase = "REEL"
                         if det is not None:
+                            # The rail is still visible. Do not infer a catch merely
+                            # because the fish pointer is temporarily hard to see.
                             last_seen = now
                             if det.progress is not None and det.progress >= 0.985:
                                 progress_full_frames += 1
                             else:
                                 progress_full_frames = 0
-                            if (det.fish_x is not None and det.confidence >= MIN_CONTROL_CONFIDENCE
-                                    and det.marker_confidence >= 0.18):
+
+                            if (
+                                det.fish_x is not None
+                                and det.confidence >= MIN_CONTROL_CONFIDENCE
+                                and det.marker_confidence >= 0.18
+                            ):
                                 last_marker_seen = now
                                 target_det = det
                                 target_kind = "fish"
+
                                 if selected_mode == "Pinion Aria (Experimental)":
                                     if note_x is not None:
                                         target_kind = "note"
-                                        target_det = Detection(float(note_x), det.zone_left, det.zone_right,
-                                                               min(1.0, max(det.confidence, 0.35)))
+                                        target_det = Detection(
+                                            float(note_x),
+                                            det.zone_left,
+                                            det.zone_right,
+                                            max(det.confidence, 0.35),
+                                        )
                                     elif note_tracker.resonance:
-                                        target_kind = "resonance_idle"
-                                        self._release()
-                                        target_det = Detection(det.center, det.zone_left, det.zone_right,
-                                                               det.confidence)
-                                        if now - last_ui >= 0.5:
-                                            self.set_status("PINION RESONANCE • ikan mengikuti bar; menunggu note berikutnya",
-                                                            "#7c3aed")
-                                            last_ui = now
+                                        # Resonance is intentionally not auto-inferred.
+                                        target_kind = "fish"
+
                                 if target_kind != last_target_kind:
                                     last_target = None
                                     last_time = None
                                     velocity = 0.0
                                     last_target_kind = target_kind
-                                if target_kind != "resonance_idle":
-                                    last_target, last_time, velocity, last_switch = self._control_reel(
-                                        target_det, screen_w, now, last_target, last_time, velocity, last_switch)
+
+                                last_target, last_time, velocity, last_switch = self._control_reel(
+                                    target_det, screen_w, now,
+                                    last_target, last_time, velocity, last_switch
+                                )
+
                                 if now - last_ui >= 0.22:
                                     direction = "HOLD →" if self.button_down else "RELEASE ←"
                                     if selected_mode == "Pinion Aria (Experimental)":
-                                        target_label = (f"NOTE PRIORITY • {note_tracker.success_count}/7"
-                                                        if note_x is not None else "FISH PRIORITY")
-                                        if note_tracker.resonance:
-                                            target_label = "RESONANCE • NOTE PRIORITY"
+                                        target_label = "NOTE TRACKED" if note_x is not None else "FISH TRACKED"
                                         detail = f"PINION • {target_label} • {direction}"
                                     elif selected_mode == "Oppressor (Basic Reel Only)":
                                         detail = f"OPPRESSOR • basic reel tracking only • {direction}"
                                     else:
-                                        detail = f"REEL AKTIF • {direction} • confidence {det.confidence:.2f}"
+                                        detail = (
+                                            f"REEL AKTIF • {direction} • "
+                                            f"confidence {det.confidence:.2f} • "
+                                            f"marker {det.marker_confidence:.2f}"
+                                        )
                                     if detail != last_detail:
                                         self.set_status(detail, "#15803d")
                                         last_detail = detail
                                     last_ui = now
                             else:
-                                # Keep the last stable input during short, low-confidence reads.
-                                # Release only after the marker has genuinely been absent for the grace period.
-                                if det.fish_x is not None and det.confidence < MIN_CONTROL_CONFIDENCE:
-                                    if now - last_ui >= 0.8:
-                                        self.set_status(
-                                            f"DETEKSI LEMAH • {det.confidence:.2f} — mempertahankan input terakhir sebentar",
-                                            "#a16207")
-                                        last_ui = now
-                                if last_marker_seen is not None and now - last_marker_seen >= MARKER_LOST_RELEASE_SECONDS:
+                                if last_marker_seen is not None and (
+                                    now - last_marker_seen >= MARKER_LOST_RELEASE_SECONDS
+                                ):
                                     self._release()
                                 if now - last_ui >= 1.0:
-                                    self.set_status("REEL terlihat; marker belum stabil, mempertahankan tracking", "#a16207")
+                                    self.set_status(
+                                        "REEL TERLIHAT • marker belum stabil — input dilepas sementara",
+                                        "#a16207"
+                                    )
                                     last_ui = now
+
                         elif last_seen is not None and now - last_seen >= REEL_END_SECONDS:
                             self._release()
                             state = "NEEDS_CONFIRMATION"
@@ -421,12 +487,22 @@ class FischAutoApp:
                             last_seen = None
                             last_marker_seen = None
                             if progress_full_frames >= 2:
-                                detail = "Progress pernah terlihat penuh; verifikasi hasil tangkapan sebelum lanjut."
+                                detail = (
+                                    "Progress sempat terlihat penuh; periksa inventory untuk memastikan catch."
+                                )
                             else:
-                                detail = "Reel UI hilang tanpa bukti catch penuh; hasil tidak diketahui."
-                            self.set_status(detail + " Tekan CONFIRM CATCH / F10 hanya jika ikan benar-benar masuk inventory.", "#a16207")
+                                detail = (
+                                    "Reel UI hilang tanpa bukti progress penuh; hasil tangkapan belum diketahui."
+                                )
+                            self.set_status(
+                                detail + " Tekan CONFIRM CATCH / F10 hanya jika ikan benar-benar masuk inventory.",
+                                "#a16207"
+                            )
                             self.messages.put(("__NEEDS_CONFIRMATION__", ""))
-                        elif last_marker_seen is not None and now - last_marker_seen >= MARKER_LOST_RELEASE_SECONDS:
+
+                        elif last_marker_seen is not None and (
+                            now - last_marker_seen >= MARKER_LOST_RELEASE_SECONDS
+                        ):
                             self._release()
 
                     elif state == "NEEDS_CONFIRMATION":
@@ -445,6 +521,11 @@ class FischAutoApp:
                             last_time = None
                             velocity = 0.0
                             progress_full_frames = 0
+                            last_target_kind = "fish"
+                            self.set_status(
+                                "Catch dikonfirmasi manual — lakukan cast berikutnya secara manual.",
+                                "#15803d"
+                            )
 
                     elapsed = time.monotonic() - now
                     time.sleep(max(0.005, FRAME_DELAY_SECONDS - elapsed))
