@@ -1,0 +1,5 @@
+Fisch Multi-Rod Adaptive — Reel Stability Merge
+Version: 1.0.1
+Source base commit: cf8857ea3778233d0cfa7db6991ffa0706e60828
+Branch: merge/rod-selector-reel-stability-20261215-v1-0-1
+Date: 2026-12-15
