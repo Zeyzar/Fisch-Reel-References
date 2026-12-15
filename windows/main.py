@@ -23,9 +23,9 @@ logging.basicConfig(filename=LOG_PATH, level=logging.INFO,
 CAST_HOLD_SECONDS = 0.35  # quicker cast tap; verify cast power in-game
 MIN_CONTROL_CONFIDENCE = 0.14  # accept weaker but plausible marker reads  # uncertain marker reads must never drive the reel
 FRAME_DELAY_SECONDS = 0.025
-MARKER_LOST_RELEASE_SECONDS = 1.10  # tolerate brief marker flicker without dropping input
-REEL_END_SECONDS = 1.25  # quick recast after the reel zone has stayed absent
-RECAST_PAUSE_SECONDS = 0.15
+MARKER_LOST_RELEASE_SECONDS = 0.42  # tolerate brief marker flicker without dropping input
+REEL_END_SECONDS = 0.75  # missing UI only triggers manual verification; never auto-catch
+RECAST_PAUSE_SECONDS = 0.15  # retained for compatibility; auto-recast is disabled
 MAX_PREDICTION_SECONDS = 0.18
 
 from passive_tracker import PinionNoteTracker
@@ -33,114 +33,7 @@ from passive_tracker import PinionNoteTracker
 AUTO_PROFILE = {"control": None, "resilience": None, "verified": False}
 
 
-@dataclass
-class Detection:
-    fish_x: Optional[float]
-    zone_left: float
-    zone_right: float
-    confidence: float
-
-    @property
-    def center(self) -> float:
-        return (self.zone_left + self.zone_right) / 2.0
-
-    @property
-    def width(self) -> float:
-        return self.zone_right - self.zone_left
-
-
-class ReelDetector:
-    """Detect reel zone and fish marker from ordinary desktop screen pixels."""
-
-    @staticmethod
-    def runs(indices: np.ndarray) -> list[tuple[int, int]]:
-        if len(indices) == 0:
-            return []
-        result: list[tuple[int, int]] = []
-        start = previous = int(indices[0])
-        for raw in indices[1:]:
-            value = int(raw)
-            if value > previous + 1:
-                result.append((start, previous))
-                start = value
-            previous = value
-        result.append((start, previous))
-        return result
-
-    def detect(self, bgra: np.ndarray) -> Optional[Detection]:
-        if bgra is None or bgra.size == 0:
-            return None
-        bgr = cv2.cvtColor(bgra, cv2.COLOR_BGRA2BGR)
-        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-        h, w = hsv.shape[:2]
-        if w < 300 or h < 45:
-            return None
-
-        # Fisch lighting changes between daytime/nighttime. Keep hue constrained,
-        # but lower saturation/value floors so shaded daytime UI remains detectable.
-        broad = cv2.inRange(hsv, np.array([30, 38, 38], np.uint8),
-                            np.array([116, 255, 255], np.uint8))
-        broad = cv2.medianBlur(broad, 3)
-        row_counts = np.count_nonzero(broad, axis=1)
-        max_row = int(row_counts.max())
-        if max_row < max(8, int(w * 0.012)):
-            return None
-
-        candidate_rows = np.where(row_counts >= max(6, int(max_row * 0.42)))[0]
-        bands = [r for r in self.runs(candidate_rows)
-                 if 5 <= (r[1] - r[0] + 1) <= min(56, int(h * 0.65))]
-        if not bands:
-            return None
-        y0, y1 = max(bands, key=lambda r: int(row_counts[r[0]:r[1] + 1].sum()))
-        band_h = y1 - y0 + 1
-
-        band = broad[y0:y1 + 1, :]
-        col_counts = np.count_nonzero(band, axis=0).astype(np.float32)
-        smoothed = np.convolve(col_counts, np.ones(9, np.float32) / 9.0, mode="same")
-        active = np.where(smoothed >= max(2.5, band_h * 0.28))[0]
-        zones = [r for r in self.runs(active)
-                 if max(10, int(w * 0.012)) <= (r[1] - r[0] + 1) <= int(w * 0.98)]
-        if not zones:
-            return None
-        zx0, zx1 = max(zones, key=lambda r: r[1] - r[0] + 1)
-        if zx1 <= zx0:
-            return None
-
-        # The fish marker can become dimmer under different world lighting.
-        marker = cv2.inRange(hsv, np.array([66, 58, 58], np.uint8),
-                             np.array([116, 255, 255], np.uint8))
-        scores = np.zeros(w, np.float32)
-        for outside in (marker[:y0, :], marker[y1 + 1:, :]):
-            if outside.shape[0] >= 5:
-                kh = min(11, outside.shape[0])
-                if kh % 2 == 0:
-                    kh -= 1
-                opened = cv2.morphologyEx(outside, cv2.MORPH_OPEN,
-                                          np.ones((max(3, kh), 1), np.uint8))
-                scores += np.count_nonzero(opened, axis=0).astype(np.float32)
-
-        pad = max(5, int(w * 0.02))
-        scores[:pad] = 0
-        scores[w - pad:] = 0
-        zone_confidence = min(
-            1.0,
-            0.55 * float(np.mean(smoothed[zx0:zx1 + 1])) / max(1.0, band_h) + 0.25
-        )
-        if float(scores.max()) < 2.0:
-            return Detection(None, float(zx0), float(zx1), zone_confidence)
-        scores = np.convolve(scores, np.array([0.18, 0.64, 0.18], np.float32), mode="same")
-        fish_x = int(np.argmax(scores))
-        peak = float(scores[fish_x])
-        peak_cols = np.where(scores >= peak * 0.45)[0]
-        peak_runs = [r for r in self.runs(peak_cols) if r[0] <= fish_x <= r[1]]
-        if not peak_runs or peak_runs[0][1] - peak_runs[0][0] + 1 > 14:
-            return Detection(None, float(zx0), float(zx1), zone_confidence)
-
-        confidence = min(1.0, 0.55 * float(np.mean(smoothed[zx0:zx1 + 1])) / max(1.0, band_h)
-                         + 0.45 * peak / 18.0)
-        if confidence < 0.09:
-            return Detection(None, float(zx0), float(zx1), zone_confidence)
-        return Detection(float(fish_x), float(zx0), float(zx1), confidence)
+from reel_vision import Detection, ReelDetector
 
 
 class FischAutoApp:
@@ -181,12 +74,16 @@ class FischAutoApp:
         self.paused = False
         self.cast_count = 0
         self.reel_count = 0
+        self.confirm_event = threading.Event()
+        self.diagnostic_var = tk.BooleanVar(value=False)
+        self.diagnostic_mode = False
         self.button_down = False
         self.phase = "IDLE"
 
         self.listener = keyboard.GlobalHotKeys({
             "<f8>": lambda: self.events.put("pause"),
             "<f9>": lambda: self.events.put("stop"),
+            "<f10>": lambda: self.events.put("confirm"),
         })
         self.listener.start()
         self.build_ui()
@@ -194,55 +91,84 @@ class FischAutoApp:
 
     def build_ui(self) -> None:
         t = self.theme
-        tk.Label(self.root, text="ZEBO FISCH", font=("Segoe UI", 20, "bold"),
-                 bg=t["bg"], fg=t["accent"]).pack(pady=(18, 0))
-        tk.Label(self.root, text="REEL ASSISTANT  •  SCREEN-BASED",
-                 font=("Segoe UI", 9, "bold"), bg=t["bg"], fg=t["muted"]).pack(pady=(3, 14))
-        panel = tk.Frame(self.root, bg=t["panel"], highlightthickness=1, highlightbackground="#2b4652")
-        panel.pack(fill="x", padx=22, pady=(0, 12))
-        tk.Label(panel, text="CONTROL BAR", font=("Segoe UI", 9, "bold"),
-                 bg=t["panel"], fg=t["muted"]).pack(pady=(12, 2))
-        self.detect_label = tk.Label(panel, text="MENUNGGU DETEKSI", font=("Segoe UI", 16, "bold"),
+        tk.Label(self.root, text="ZEBO FISCH", font=("Segoe UI", 17, "bold"),
+                 bg=t["bg"], fg=t["accent"]).pack(pady=(10, 0))
+        tk.Label(self.root, text="PRECISION REEL • WINDOWS", font=("Segoe UI", 8, "bold"),
+                 bg=t["bg"], fg=t["muted"]).pack(pady=(2, 8))
+
+        panel = tk.Frame(self.root, bg=t["panel"], highlightthickness=1,
+                         highlightbackground="#9caf9c")
+        panel.pack(fill="x", padx=14, pady=(0, 8))
+        tk.Label(panel, text="REEL DETECTION", font=("Segoe UI", 8, "bold"),
+                 bg=t["panel"], fg=t["muted"]).pack(pady=(7, 1))
+        self.detect_label = tk.Label(panel, text="WAITING FOR FISH", font=("Segoe UI", 13, "bold"),
                                      bg=t["panel"], fg=t["accent"])
-        self.detect_label.pack(pady=(0, 3))
-        self.profile_note = tk.Label(panel, text="AUTO TRACKING • fokus kontrol sedang & besar",
+        self.detect_label.pack(pady=(0, 1))
+        self.profile_note = tk.Label(panel, text="Control slider + fish marker are measured separately",
                                      font=("Segoe UI", 8), bg=t["panel"], fg=t["muted"])
-        self.profile_note.pack(pady=(0, 12))
+        self.profile_note.pack(pady=(0, 7))
+
         mode_row = tk.Frame(self.root, bg=t["bg"])
-        mode_row.pack(fill="x", padx=22, pady=(0, 9))
-        tk.Label(mode_row, text="MODE", font=("Segoe UI", 10, "bold"),
+        mode_row.pack(fill="x", padx=14, pady=(0, 6))
+        tk.Label(mode_row, text="MODE", font=("Segoe UI", 9, "bold"),
                  bg=t["bg"], fg=t["fg"]).pack(side="left")
-        self.mode_box = ttk.Combobox(mode_row, textvariable=self.mode_var, state="readonly", width=28,
-                                     values=["Normal Reel", "Pinion Aria (Experimental)", "Oppressor (Basic Reel Only)"])
+        self.mode_box = ttk.Combobox(
+            mode_row, textvariable=self.mode_var, state="readonly", width=26,
+            values=["Normal Reel", "Pinion Aria (Experimental)", "Oppressor (Basic Reel Only)"]
+        )
         self.mode_box.pack(side="right")
-        self.status = tk.Label(self.root, text="SIAP — buka Fisch dan equip rod dulu",
-                               font=("Segoe UI", 10, "bold"), bg=t["panel2"], fg=t["fg"],
-                               relief="flat", padx=10, pady=12, wraplength=420)
-        self.status.pack(fill="x", padx=22, pady=(0, 12))
-        self.start_btn = tk.Button(self.root, text="MULAI AUTO CAST + REEL", font=("Segoe UI", 12, "bold"),
-                                   bg=t["accent"], fg="#06231f", activebackground=t["accent_active"],
-                                   activeforeground="#F4F1E7", relief="flat", height=2, command=self.start)
-        self.start_btn.pack(fill="x", padx=22, pady=4)
-        self.pause_btn = tk.Button(self.root, text="JEDA / LANJUT (F8)", font=("Segoe UI", 10, "bold"),
-                                   bg=t["panel2"], fg=t["fg"], activebackground="#C4D1C2",
-                                   activeforeground=t["fg"], relief="flat", height=2,
-                                   command=self.toggle_pause, state="disabled")
-        self.pause_btn.pack(fill="x", padx=22, pady=4)
-        self.stop_btn = tk.Button(self.root, text="STOP SEKARANG (F9)", font=("Segoe UI", 10, "bold"),
-                                  bg=t["danger_bg"], fg=t["danger_fg"], activebackground="#633039",
-                                  activeforeground=t["danger_fg"], relief="flat", height=2,
-                                  command=self.stop, state="disabled")
-        self.stop_btn.pack(fill="x", padx=22, pady=4)
+        self.diagnostic_check = tk.Checkbutton(
+            self.root, text="DIAGNOSTIC ONLY — capture & detect, no mouse input",
+            variable=self.diagnostic_var, bg=t["bg"], fg=t["fg"],
+            activebackground=t["bg"], selectcolor=t["panel2"],
+            font=("Segoe UI", 8)
+        )
+        self.diagnostic_check.pack(anchor="w", padx=14, pady=(0, 6))
+
+        self.status = tk.Label(self.root, text="Ready — cast manually in Fisch; this build will monitor the reel.",
+                               font=("Segoe UI", 9, "bold"), bg=t["panel2"], fg=t["fg"],
+                               relief="flat", padx=8, pady=8, wraplength=420)
+        self.status.pack(fill="x", padx=14, pady=(0, 8))
+
+        self.start_btn = tk.Button(
+            self.root, text="START REEL MONITOR", font=("Segoe UI", 10, "bold"),
+            bg=t["accent"], fg="#F4F1E7", activebackground=t["accent_active"],
+            activeforeground="#F4F1E7", relief="flat", height=1, command=self.start
+        )
+        self.start_btn.pack(fill="x", padx=14, pady=2)
+
+        controls = tk.Frame(self.root, bg=t["bg"])
+        controls.pack(fill="x", padx=14, pady=2)
+        self.pause_btn = tk.Button(
+            controls, text="PAUSE (F8)", font=("Segoe UI", 8, "bold"),
+            bg=t["panel2"], fg=t["fg"], relief="flat", height=1,
+            command=self.toggle_pause, state="disabled"
+        )
+        self.pause_btn.pack(side="left", fill="x", expand=True, padx=(0, 3))
+        self.stop_btn = tk.Button(
+            controls, text="STOP (F9)", font=("Segoe UI", 8, "bold"),
+            bg=t["danger_bg"], fg=t["danger_fg"], relief="flat", height=1,
+            command=self.stop, state="disabled"
+        )
+        self.stop_btn.pack(side="left", fill="x", expand=True, padx=(3, 0))
+
+        self.confirm_btn = tk.Button(
+            self.root, text="CONFIRM CATCH → NEXT (F10)", font=("Segoe UI", 8, "bold"),
+            bg="#D9E6D6", fg=t["accent"], relief="flat", height=1,
+            command=self.confirm_next_cast, state="disabled"
+        )
+        self.confirm_btn.pack(fill="x", padx=14, pady=2)
+
         stats = tk.Frame(self.root, bg=t["bg"])
-        stats.pack(fill="x", padx=24, pady=(10, 2))
-        self.cast_label = tk.Label(stats, text="Cast: 0", font=("Segoe UI", 10, "bold"), bg=t["bg"], fg=t["fg"])
+        stats.pack(fill="x", padx=16, pady=(7, 1))
+        self.cast_label = tk.Label(stats, text="Manual casts: —", font=("Segoe UI", 8, "bold"),
+                                   bg=t["bg"], fg=t["fg"])
         self.cast_label.pack(side="left")
-        self.reel_label = tk.Label(stats, text="Reel selesai: 0", font=("Segoe UI", 10, "bold"), bg=t["bg"], fg=t["fg"])
+        self.reel_label = tk.Label(stats, text="Confirmed catches: 0", font=("Segoe UI", 8, "bold"),
+                                   bg=t["bg"], fg=t["fg"])
         self.reel_label.pack(side="right")
-        tk.Label(self.root, text="F8 = jeda/lanjut    •    F9 = stop darurat",
-                 font=("Segoe UI", 9), bg=t["bg"], fg=t["muted"]).pack(pady=(10, 14))
-        tk.Label(self.root, text="Tarik sudut jendela untuk mengubah ukuran • tombol maximize tersedia",
-                 font=("Segoe UI", 8), bg=t["bg"], fg=t["muted"]).pack(pady=(0, 8))
+        tk.Label(self.root, text="Manual cast/shake • F8 pause • F9 stop • F10 confirm verified catch",
+                 font=("Segoe UI", 8), bg=t["bg"], fg=t["muted"]).pack(pady=(5, 8))
 
     def set_status(self, text: str, color: str = "#334155") -> None:
         self.messages.put((text, color))
@@ -253,6 +179,8 @@ class FischAutoApp:
             self.set_status("Worker sebelumnya masih berhenti; tunggu sebentar.", "#a16207")
             return
         self.stop_event.clear()
+        self.confirm_event.clear()
+        self.diagnostic_mode = bool(self.diagnostic_var.get())
         self.active_profile = dict(self.current_profile)
         self.selected_mode = self.mode_var.get()
         self.running = True
@@ -262,7 +190,7 @@ class FischAutoApp:
         self.mode_box.config(state="disabled")
         self.pause_btn.config(state="normal", text="JEDA (F8)")
         self.stop_btn.config(state="normal")
-        self.set_status("Pindah ke jendela Roblox dalam 3 detik…", "#1d4ed8")
+        self.set_status("Buka Fisch dan lakukan cast manual. Monitor mencari reel UI…", "#1d4ed8")
         self.root.iconify()
         self.worker = threading.Thread(target=self.worker_loop, daemon=True)
         self.worker.start()
@@ -293,6 +221,14 @@ class FischAutoApp:
         self.stop_btn.config(state="disabled")
         self.set_status("Menghentikan worker… input mouse dilepas.", "#991b1b")
 
+    def confirm_next_cast(self) -> None:
+        if not self.running:
+            return
+        self.confirm_event.set()
+        self.confirm_btn.config(state="disabled")
+        self.root.iconify()
+        self.set_status("Catch dikonfirmasi manual — menunggu cast berikutnya.", "#15803d")
+
     def _release(self) -> None:
         with self.input_lock:
             if self.button_down:
@@ -305,7 +241,7 @@ class FischAutoApp:
     def _set_hold(self, hold: bool) -> None:
         with self.input_lock:
             # A stop/pause request must never be followed by a fresh press.
-            if hold and (self.stop_event.is_set() or self.paused):
+            if hold and (self.stop_event.is_set() or self.paused or self.diagnostic_mode):
                 return
             if hold and not self.button_down:
                 self.mouse.press(mouse.Button.left)
@@ -340,47 +276,38 @@ class FischAutoApp:
     def _control_reel(self, det: Detection, width: int, now: float,
                       last_target: Optional[float], last_time: Optional[float],
                       velocity: float, last_switch: float) -> tuple[Optional[float], Optional[float], float, float]:
-        # Provisional scale estimate from detected reel-zone width.
-        # The player control rectangle itself is not segmented yet.
-        zone_ratio = det.width / max(1.0, float(width))
-        if zone_ratio < 0.34:
-            control_class, resilience_factor = "KECIL", 0.35
-        elif zone_ratio < 0.62:
-            control_class, resilience_factor = "SEDANG", 0.50
-        else:
-            control_class, resilience_factor = "BESAR", 0.68
-        if control_class != self.detected_control_class:
-            self.detected_control_class = control_class
-            self.messages.put((f"CONTROL {control_class} • auto-scale (beta)", "#20c9b0"))
+        if det.fish_x is None:
+            return last_target, last_time, velocity, last_switch
 
         if last_target is not None and last_time is not None:
-            dt = max(0.008, now - last_time)
-            raw = (det.fish_x - last_target) / dt
-            raw = max(-1800.0, min(1800.0, raw))
-            smoothing = 0.30 + 0.42 * resilience_factor
-            velocity = smoothing * velocity + (1.0 - smoothing) * raw
+            dt = max(0.012, min(0.12, now - last_time))
+            raw_velocity = (det.fish_x - last_target) / dt
+            raw_velocity = max(-2200.0, min(2200.0, raw_velocity))
+            velocity = 0.58 * velocity + 0.42 * raw_velocity
 
-        # Small bars need a much tighter deadband and shorter prediction lead.
-        lead_seconds = min(0.095, 0.035 + (1.0 - resilience_factor) * 0.055)
+        # Use measured control-slider width only. Do not infer rod stats or
+        # label a bar "small/medium/large" from unrelated screen geometry.
+        lead_seconds = min(0.065, max(0.012, 0.000035 * abs(velocity)))
         predicted = max(0.0, min(float(width - 1), det.fish_x + velocity * lead_seconds))
         error = predicted - det.center
-        observed_bar_ratio = max(0.01, det.width / max(1.0, float(width)))
-        deadband = max(1.8, min(6.0, det.width * (0.018 + observed_bar_ratio * 0.012)))
-        desired: Optional[bool] = None
-        if error > deadband:
-            desired = True
-        elif error < -deadband:
-            desired = False
+        hysteresis = max(2.5, min(8.0, det.width * 0.055))
+
+        if error > hysteresis:
+            desired = True   # hold: player slider moves right
+        elif error < -hysteresis:
+            desired = False  # release: player slider moves left
         else:
             desired = self.button_down
 
-        edge = max(2.0, det.width * 0.045)
-        if det.fish_x > det.zone_right - edge:
+        # Edge recovery only when the marker is genuinely outside the measured
+        # white slider, not near guessed edges of the whole green area.
+        edge_margin = max(2.0, det.width * 0.035)
+        if det.fish_x > det.zone_right - edge_margin:
             desired = True
-        elif det.fish_x < det.zone_left + edge:
+        elif det.fish_x < det.zone_left + edge_margin:
             desired = False
 
-        min_switch_interval = 0.045 + resilience_factor * 0.025  # reduce rapid direction flicker
+        min_switch_interval = 0.032
         if desired != self.button_down and now - last_switch >= min_switch_interval:
             self._set_hold(desired)
             last_switch = now
@@ -405,7 +332,7 @@ class FischAutoApp:
                            "width": screen_w, "height": max(80, cap_bottom - cap_top)}
                 full_capture = {"left": mon["left"], "top": mon["top"], "width": screen_w, "height": screen_h}
 
-                state = "CAST"
+                state = "WAIT_BITE"
                 state_since = time.monotonic()
                 last_target: Optional[float] = None
                 last_time: Optional[float] = None
@@ -417,6 +344,8 @@ class FischAutoApp:
                 last_ui = 0.0
                 last_detail = ""
                 consecutive_capture_errors = 0
+                progress_full_frames = 0
+                last_debug_dump = 0.0
 
                 while not self.stop_event.is_set():
                     if self.paused:
@@ -461,10 +390,19 @@ class FischAutoApp:
                             break
                         continue
                     now = time.monotonic()
+                    if (det is None or det.fish_x is None) and (now - last_debug_dump >= 2.0):
+                        try:
+                            debug_dir = APP_DIR / "debug"
+                            debug_dir.mkdir(parents=True, exist_ok=True)
+                            stamp = time.strftime("%Y%m%d-%H%M%S")
+                            cv2.imwrite(str(debug_dir / f"reel-{stamp}.jpg"), frame)
+                            last_debug_dump = now
+                        except Exception:
+                            logging.exception("Debug screenshot save failed")
 
                     if state == "WAIT_BITE":
                         self.phase = "WAIT_BITE"
-                        if det is not None:
+                        if det is not None and det.fish_x is not None and det.marker_confidence >= 0.18:
                             state = "REEL"
                             state_since = now
                             last_seen = now
@@ -473,7 +411,8 @@ class FischAutoApp:
                             last_target = None
                             last_time = None
                             velocity = 0.0
-                            self.set_status("REEL TERDETEKSI — mengikuti indikator ikan", "#15803d")
+                            progress_full_frames = 0
+                            self.set_status("REEL TERDEKSI — tracking white control slider + fish marker", "#15803d")
                             continue
                         if now - last_ui >= 2.0:
                             self.set_status(f"MENUNGGU BITE — {int(now - state_since)} detik", "#1d4ed8")
@@ -483,7 +422,12 @@ class FischAutoApp:
                         self.phase = "REEL"
                         if det is not None:
                             last_seen = now
-                            if det.fish_x is not None and det.confidence >= MIN_CONTROL_CONFIDENCE:
+                            if det.progress is not None and det.progress >= 0.985:
+                                progress_full_frames += 1
+                            else:
+                                progress_full_frames = 0
+                            if (det.fish_x is not None and det.confidence >= MIN_CONTROL_CONFIDENCE
+                                    and det.marker_confidence >= 0.18):
                                 last_marker_seen = now
                                 target_det = det
                                 target_kind = "fish"
@@ -518,7 +462,7 @@ class FischAutoApp:
                                             target_label = "RESONANCE • NOTE PRIORITY"
                                         detail = f"PINION • {target_label} • {direction}"
                                     elif selected_mode == "Oppressor (Basic Reel Only)":
-                                        detail = f"OPPRESSOR • basic fish tracking only; passive not automated • {direction}"
+                                        detail = f"OPPRESSOR • basic reel tracking only • {direction}"
                                     else:
                                         detail = f"REEL AKTIF • {direction} • confidence {det.confidence:.2f}"
                                     if detail != last_detail:
@@ -541,15 +485,35 @@ class FischAutoApp:
                                     last_ui = now
                         elif last_seen is not None and now - last_seen >= REEL_END_SECONDS:
                             self._release()
-                            self.reel_count += 1
-                            self.messages.put(("__REEL_COUNT__", ""))
-                            self.set_status("CATCH SELESAI — cast ulang segera…", "#15803d")
-                            state = "RECAST_WAIT"
+                            state = "NEEDS_CONFIRMATION"
                             state_since = now
                             last_seen = None
                             last_marker_seen = None
+                            if progress_full_frames >= 2:
+                                detail = "Progress pernah terlihat penuh; verifikasi hasil tangkapan sebelum lanjut."
+                            else:
+                                detail = "Reel UI hilang tanpa bukti catch penuh; hasil tidak diketahui."
+                            self.set_status(detail + " Tekan CONFIRM CATCH / F10 hanya jika ikan benar-benar masuk inventory.", "#a16207")
+                            self.messages.put(("__NEEDS_CONFIRMATION__", ""))
                         elif last_marker_seen is not None and now - last_marker_seen >= MARKER_LOST_RELEASE_SECONDS:
                             self._release()
+
+                    elif state == "NEEDS_CONFIRMATION":
+                        self.phase = "NEEDS_CONFIRMATION"
+                        self._release()
+                        if self.confirm_event.wait(0.05):
+                            self.confirm_event.clear()
+                            self.reel_count += 1
+                            self.messages.put(("__REEL_COUNT__", ""))
+                            self.messages.put(("__WAIT_BITE__", ""))
+                            state = "WAIT_BITE"
+                            state_since = now
+                            last_seen = None
+                            last_marker_seen = None
+                            last_target = None
+                            last_time = None
+                            velocity = 0.0
+                            progress_full_frames = 0
 
                     elif state == "RECAST_WAIT":
                         self.phase = "RECAST_WAIT"
@@ -576,6 +540,7 @@ class FischAutoApp:
         self.mode_box.config(state="readonly")
         self.pause_btn.config(state="disabled", text="JEDA / LANJUT (F8)")
         self.stop_btn.config(state="disabled")
+        self.confirm_btn.config(state="disabled")
         self.root.deiconify()
         self.root.lift()
         self.status.config(text="SELESAI / DIHENTIKAN — siap mulai lagi", fg="#a16207")
@@ -590,13 +555,21 @@ class FischAutoApp:
                 self.toggle_pause()
             elif event == "stop":
                 self.stop()
+            elif event == "confirm":
+                self.confirm_next_cast()
         while True:
             try:
                 msg, color = self.messages.get_nowait()
             except queue.Empty:
                 break
             if msg == "__REEL_COUNT__":
-                self.reel_label.config(text=f"Reel selesai: {self.reel_count}")
+                self.reel_label.config(text=f"Confirmed catches: {self.reel_count}")
+            elif msg == "__NEEDS_CONFIRMATION__":
+                self.confirm_btn.config(state="normal")
+                self.root.deiconify()
+                self.root.lift()
+            elif msg == "__WAIT_BITE__":
+                self.confirm_btn.config(state="disabled")
             elif msg == "__FINISH__":
                 self.finish_worker()
             else:
