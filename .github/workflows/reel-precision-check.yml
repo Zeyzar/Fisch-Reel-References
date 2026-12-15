@@ -20,3 +20,16 @@ jobs:
         run: python -m compileall -q windows tests
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
+      - name: Build uniquely named ZIP
+        shell: pwsh
+        run: |
+          Add-Content VERSION.txt "Build commit: $env:GITHUB_SHA"
+          $archive = "Fisch-Reel-Precision-Windows-20261215-v1.0.0.zip"
+          Compress-Archive -Path windows, tests, README.md, CHANGELOG.md, VERSION.txt -DestinationPath $archive -Force
+      - name: Upload versioned ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fisch-Reel-Precision-Windows-20261215-v1.0.0
+          path: Fisch-Reel-Precision-Windows-20261215-v1.0.0.zip
+          if-no-files-found: error
+          retention-days: 90
