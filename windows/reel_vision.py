@@ -110,24 +110,28 @@ class ReelDetector:
         return x0 + bx, x0 + bx + bw
 
     def _find_marker(self, gray: np.ndarray, hsv: np.ndarray, track):
-        x0, y0, x1, y1 = track
-        h, w = gray.shape
+        x0, y0, x1, _ = track
+        h, _ = gray.shape
         top = max(0, y0 - min(115, int(h * 0.42)))
-        bottom = min(h, y1 + 2)
+        # Stop at the top edge of the rail; otherwise the dark rail itself
+        # can merge with the pointer into one false connected component.
+        bottom = min(h, y0 + 2)
         search = gray[top:bottom, x0:x1]
+        hsv_roi = hsv[top:bottom, x0:x1]
         if search.size == 0:
             return None, 0.0
 
-        # The fish pointer is a narrow vertical stem attached to the reel rail.
-        # First use blue/teal pixels, then a low-saturation grayscale fallback.
-        hsv_roi = hsv[top:bottom, x0:x1]
-        chroma = cv2.inRange(
+        color_mask = cv2.inRange(
             hsv_roi,
             np.array([72, 18, 48], dtype=np.uint8),
             np.array([138, 235, 238], dtype=np.uint8),
         )
-        gray_stem = cv2.inRange(search, 42, 190)
-        combined = cv2.bitwise_or(chroma, gray_stem)
+        # Detect a narrow vertical stem by local contrast, not by selecting all
+        # gray pixels in the game scene.
+        local_background = cv2.blur(search, (11, 1))
+        local_contrast = cv2.absdiff(search, local_background)
+        contrast_mask = cv2.inRange(local_contrast, 8, 255)
+        combined = cv2.bitwise_or(color_mask, contrast_mask)
         combined = cv2.morphologyEx(
             combined, cv2.MORPH_OPEN,
             cv2.getStructuringElement(cv2.MORPH_RECT, (1, 13))
@@ -140,7 +144,6 @@ class ReelDetector:
         candidates = []
         for contour in contours:
             bx, by, bw, bh = cv2.boundingRect(contour)
-            # The pointer must reach close to the top edge of the dark rail.
             reaches_rail = (top + by + bh) >= (y0 - 8)
             if not (2 <= bw <= 22 and 14 <= bh <= min(112, int(h * 0.45)) and reaches_rail):
                 continue
