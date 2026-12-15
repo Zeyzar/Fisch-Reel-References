@@ -20,7 +20,7 @@ LOG_PATH = APP_DIR / "fisch_multi_rod.log"
 logging.basicConfig(filename=LOG_PATH, level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 
-MIN_CONTROL_CONFIDENCE = 0.14  # accept weaker but plausible marker reads  # uncertain marker reads must never drive the reel
+MIN_CONTROL_CONFIDENCE = 0.14  # minimum confidence for the measured rail/control segmentation
 FRAME_DELAY_SECONDS = 0.025
 MARKER_LOST_RELEASE_SECONDS = 0.42  # tolerate brief marker flicker without dropping input
 REEL_END_SECONDS = 0.75  # missing UI only triggers manual verification; never auto-catch
@@ -160,7 +160,7 @@ class FischAutoApp:
 
         stats = tk.Frame(self.root, bg=t["bg"])
         stats.pack(fill="x", padx=16, pady=(7, 1))
-        self.cast_label = tk.Label(stats, text="Manual casts: —", font=("Segoe UI", 8, "bold"),
+        self.cast_label = tk.Label(stats, text="Cast: manual", font=("Segoe UI", 8, "bold"),
                                    bg=t["bg"], fg=t["fg"])
         self.cast_label.pack(side="left")
         self.reel_label = tk.Label(stats, text="Verified catches: 0", font=("Segoe UI", 8, "bold"),
@@ -583,7 +583,6 @@ class FischAutoApp:
                 self.status.config(text=msg, fg=color)
                 if msg.startswith("CONTROL "):
                     self.detect_label.config(text=msg.split("•")[0].strip(), fg=self.theme["accent"])
-        self.cast_label.config(text=f"Cast: {self.cast_count}")
         self.root.after(100, self.poll)
 
     def close(self) -> None:
