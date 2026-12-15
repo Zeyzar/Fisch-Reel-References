@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Optional
+import time
 
 import cv2
 import numpy as np
@@ -16,18 +17,18 @@ class NoteObservation:
 
 class PinionNoteTracker:
     """
-    Experimental screen-pixel tracker for the bright music-note cue seen in
-    the supplied Pinion Aria reference clip. This is heuristic detection,
-    not a verified game-state API.
+    Experimental screen-pixel cue tracker for Pinion's Aria.
+
+    A disappearing note is NOT counted as a successful hit. The operator must
+    confirm a visually successful note with F7, or report a miss with F5.
+    This avoids silently building a false Resonance counter from UI flicker.
     """
 
     def __init__(self) -> None:
         self.last_note: Optional[NoteObservation] = None
         self.last_seen_at = 0.0
-        self.last_frame_at = 0.0
         self.success_count = 0
         self._was_visible = False
-        self._lost_since: Optional[float] = None
 
     @property
     def resonance(self) -> bool:
@@ -40,8 +41,6 @@ class PinionNoteTracker:
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
         h, w = hsv.shape[:2]
 
-        # The reference clip shows a small, luminous cyan/lilac note glyph.
-        # Keep the mask narrow enough to avoid most scenery and HUD elements.
         mask = cv2.inRange(
             hsv,
             np.array([105, 55, 170], dtype=np.uint8),
@@ -75,12 +74,8 @@ class PinionNoteTracker:
         return found
 
     def update(self, bgra: np.ndarray) -> Optional[float]:
-        """
-        Return the horizontal screen coordinate of the best note candidate.
-        A note disappearance is counted as a possible success only after a
-        short stable loss window. It is not proof that the game accepted it.
-        """
-        now = __import__("time").monotonic()
+        """Return note X while a plausible note cue is visible; never auto-count it."""
+        now = time.monotonic()
         candidates = self._candidates(bgra)
         chosen: Optional[NoteObservation] = None
         if candidates:
@@ -94,20 +89,26 @@ class PinionNoteTracker:
                 )
 
         if chosen is not None:
-            if self._was_visible and self._lost_since is not None:
-                if now - self._lost_since >= 0.20:
-                    self.success_count = min(7, self.success_count + 1)
             self.last_note = chosen
             self.last_seen_at = now
-            self._lost_since = None
             self._was_visible = True
             return chosen.x
 
-        if self._was_visible:
-            if self._lost_since is None:
-                self._lost_since = now
-            elif now - self._lost_since >= 0.20:
-                self.success_count = min(7, self.success_count + 1)
-                self._was_visible = False
-                self.last_note = None
+        self._was_visible = False
         return None
+
+    def confirm_hit(self) -> bool:
+        """Count a note only after F7 and only if a cue was seen very recently."""
+        now = time.monotonic()
+        if self.last_note is None or now - self.last_seen_at > 1.0:
+            return False
+        self.success_count = min(7, self.success_count + 1)
+        self.last_note = None
+        self._was_visible = False
+        return True
+
+    def confirm_miss(self) -> None:
+        """F5 resets the manually confirmed consecutive-note count."""
+        self.success_count = 0
+        self.last_note = None
+        self._was_visible = False
