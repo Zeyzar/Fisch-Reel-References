@@ -14,6 +14,7 @@ import numpy as np
 import tkinter as tk
 from tkinter import ttk
 from pynput import keyboard, mouse
+from reel_controller import ReelSteeringController
 
 APP_DIR = Path(__file__).resolve().parent
 LOG_PATH = APP_DIR / "fisch_multi_rod.log"
@@ -159,6 +160,7 @@ class FischAutoApp:
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
         self.detector = ReelDetector()
+        self.reel_controller = ReelSteeringController()
         self.rod_var = tk.StringVar(value="Polaris Serenade")
         self.rod_search_var = tk.StringVar()
         self.current_profile = dict(ROD_PROFILES["Polaris Serenade"])
@@ -317,6 +319,10 @@ class FischAutoApp:
             except Exception:
                 pass
             self.button_down = False
+        # A deliberate release (pause, stop, cast transition, or lost marker)
+        # resets controller memory so stale velocity cannot carry into a new phase.
+        if hasattr(self, "reel_controller"):
+            self.reel_controller.reset()
 
     def _set_hold(self, hold: bool) -> None:
         if hold and not self.button_down:
@@ -348,44 +354,40 @@ class FischAutoApp:
     def _control_reel(self, det: Detection, width: int, now: float,
                       last_target: Optional[float], last_time: Optional[float],
                       velocity: float, last_switch: float) -> tuple[Optional[float], Optional[float], float, float]:
+        """Use the old screen detector with a newer bounded/hysteresis steering core.
+
+        The old rod selector and cast routine remain unchanged. Rod Resilience only
+        adjusts prediction and switching conservatively; detected bar geometry is
+        always taken from the live screen rather than guessed from catalog stats.
+        """
         profile = self.current_profile
         resilience = profile.get("resilience")
-        control = profile.get("control")
         resilience_factor = (float(resilience) / 100.0) if resilience is not None else 0.50
-        control_factor = float(control) if control is not None else 0.20
+        resilience_factor = max(0.0, min(1.0, resilience_factor))
 
-        if last_target is not None and last_time is not None:
-            dt = max(0.008, now - last_time)
-            raw = (det.fish_x - last_target) / dt
-            raw = max(-1800.0, min(1800.0, raw))
-            smoothing = 0.30 + 0.42 * resilience_factor
-            velocity = smoothing * velocity + (1.0 - smoothing) * raw
+        cfg = self.reel_controller.config
+        cfg.prediction_seconds = min(0.070, 0.035 + (1.0 - resilience_factor) * 0.035)
+        cfg.max_prediction_seconds = 0.075
+        cfg.deadband_fraction_of_control = 0.045 + (1.0 - resilience_factor) * 0.015
+        cfg.min_deadband = 0.0020
+        cfg.max_deadband = 0.014
+        cfg.switch_interval_seconds = 0.030 + (1.0 - resilience_factor) * 0.018
+        cfg.confidence_threshold = 0.42
 
-        # Small bars need a much tighter deadband and shorter prediction lead.
-        lead_seconds = min(0.095, 0.035 + (1.0 - resilience_factor) * 0.055)
-        predicted = max(0.0, min(float(width - 1), det.fish_x + velocity * lead_seconds))
-        error = predicted - det.center
-        observed_bar_ratio = max(0.01, det.width / max(1.0, float(width)))
-        deadband = max(1.8, min(6.0, det.width * (0.018 + observed_bar_ratio * 0.012)))
-        desired: Optional[bool] = None
-        if error > deadband:
-            desired = True
-        elif error < -deadband:
-            desired = False
-        else:
-            desired = self.button_down
+        action = self.reel_controller.update(
+            fish_x=float(det.fish_x) / max(1.0, float(width)),
+            control_left=float(det.zone_left) / max(1.0, float(width)),
+            control_right=float(det.zone_right) / max(1.0, float(width)),
+            confidence=float(det.confidence),
+            now=now,
+        )
+        if action is not None:
+            self._set_hold(action)
+        elif self.reel_controller.should_release_lost(now):
+            self._release()
 
-        edge = max(2.0, det.width * 0.045)
-        if det.fish_x > det.zone_right - edge:
-            desired = True
-        elif det.fish_x < det.zone_left + edge:
-            desired = False
-
-        min_switch_interval = 0.025 + resilience_factor * 0.020
-        if desired != self.button_down and now - last_switch >= min_switch_interval:
-            self._set_hold(desired)
-            last_switch = now
-        return det.fish_x, now, velocity, last_switch
+        current_velocity_px = self.reel_controller.velocity * float(width)
+        return det.fish_x, now, current_velocity_px, self.reel_controller.last_switch
 
     def worker_loop(self) -> None:
         try:
