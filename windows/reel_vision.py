@@ -18,10 +18,10 @@ class Detection:
     zone_left: float
     zone_right: float
     confidence: float
-    track_left: float
-    track_right: float
-    track_top: float
-    track_bottom: float
+    track_left: float = 0.0
+    track_right: float = 0.0
+    track_top: float = 0.0
+    track_bottom: float = 0.0
     progress: Optional[float] = None
     marker_confidence: float = 0.0
 
@@ -157,32 +157,41 @@ class ReelDetector:
         return float(center_x), float(score)
 
     def _find_progress(self, gray: np.ndarray, track) -> Optional[float]:
-        x0, y0, x1, y1 = track
+        _, _, x1, y1 = track
         h, w = gray.shape
-        search_top = min(h, y1 + 2)
-        search_bottom = min(h, y1 + 58)
-        if search_bottom - search_top < 4:
+        top, bottom = min(h, y1 + 3), min(h, y1 + 55)
+        if bottom - top < 4:
             return None
-        roi = gray[search_top:search_bottom, :]
-        dark = cv2.inRange(roi, 0, 95)
-        dark = cv2.morphologyEx(
-            dark, cv2.MORPH_CLOSE,
-            cv2.getStructuringElement(cv2.MORPH_RECT, (max(20, int(w * 0.018)), 1))
-        )
-
-        def valid(x, y, cw, ch, _):
-            return cw >= max(180, int((x1 - x0) * 0.25)) and 2 <= ch <= 12
-
-        item = self._largest_contour(dark, valid)
-        if item is None:
+        roi = gray[top:bottom, :]
+        significant = ((roi < 96) | (roi > 158)).astype(np.uint8)
+        row_scores = np.count_nonzero(significant, axis=1)
+        min_run = max(140, int((x1 - track[0]) * 0.20))
+        active_rows = np.where(row_scores >= min_run)[0]
+        if active_rows.size == 0:
             return None
-        _, px, py, pw, ph = item
-        bar = roi[py:py + ph, px:px + pw]
-        if bar.size == 0:
+        groups = []
+        start = prev = int(active_rows[0])
+        for raw in active_rows[1:]:
+            value = int(raw)
+            if value > prev + 1:
+                groups.append((start, prev))
+                start = value
+            prev = value
+        groups.append((start, prev))
+        groups = [g for g in groups if 2 <= (g[1] - g[0] + 1) <= 12]
+        if not groups:
             return None
-        # Count columns with a bright fill, not just isolated bright pixels.
-        filled = np.count_nonzero(np.mean(bar >= 155, axis=0) >= 0.45)
-        return float(np.clip(filled / max(1, pw), 0.0, 1.0))
+        gy0, gy1 = max(groups, key=lambda g: int(row_scores[g[0]:g[1] + 1].sum()))
+        band = roi[gy0:gy1 + 1, :]
+        active_cols = np.count_nonzero((band < 96) | (band > 158), axis=0)
+        cols = np.where(active_cols >= max(1, int(band.shape[0] * 0.45)))[0]
+        if cols.size < min_run:
+            return None
+        # Use the whole detected active run, not just the dark unfilled tail.
+        px0, px1 = int(cols[0]), int(cols[-1])
+        samples = band[:, px0:px1 + 1]
+        bright_fraction = np.count_nonzero(samples > 158) / float(samples.size)
+        return float(np.clip(bright_fraction, 0.0, 1.0))
 
     def detect(self, bgra: np.ndarray) -> Optional[Detection]:
         if bgra is None or not isinstance(bgra, np.ndarray) or bgra.size == 0:
