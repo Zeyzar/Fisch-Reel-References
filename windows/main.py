@@ -150,7 +150,7 @@ class ReelDetector:
 class FischAutoApp:
     def __init__(self) -> None:
         self.root = tk.Tk()
-        self.root.title("Zebo Fisch • Reel Assistant")
+        self.root.title("Fisch Reel Precision • v0.1.0")
         self.root.minsize(460, 560)
         # Compact, resizable panel for common laptop displays.
         self.root.geometry("500x610")
@@ -212,7 +212,7 @@ class FischAutoApp:
         panel.pack(fill="x", padx=22, pady=(0, 12))
         tk.Label(panel, text="CONTROL BAR", font=("Segoe UI", 9, "bold"),
                  bg=t["panel"], fg=t["muted"]).pack(pady=(12, 2))
-        self.detect_label = tk.Label(panel, text="MENUNGGU DETEKSI", font=("Segoe UI", 16, "bold"),
+        self.detect_label = tk.Label(panel, text="TRACK BELUM TERDETEKSI", font=("Segoe UI", 16, "bold"),
                                      bg=t["panel"], fg=t["accent"])
         self.detect_label.pack(pady=(0, 3))
         self.profile_note = tk.Label(panel, text="AUTO TRACKING • fokus kontrol sedang & besar",
@@ -252,7 +252,7 @@ class FischAutoApp:
         stats.pack(fill="x", padx=24, pady=(10, 2))
         self.cast_label = tk.Label(stats, text="Cast: 0", font=("Segoe UI", 10, "bold"), bg=t["bg"], fg=t["fg"])
         self.cast_label.pack(side="left")
-        self.reel_label = tk.Label(stats, text="Reel selesai: 0", font=("Segoe UI", 10, "bold"), bg=t["bg"], fg=t["fg"])
+        self.reel_label = tk.Label(stats, text="Catch confirmed: 0", font=("Segoe UI", 9, "bold"), bg=t["bg"], fg=t["fg"])
         self.reel_label.pack(side="right")
         tk.Label(self.root, text="F5 = note miss • F6 = confirm catch • F7 = note hit",
                  font=("Segoe UI", 8), bg=t["bg"], fg=t["muted"]).pack(pady=(7, 2))
@@ -656,7 +656,7 @@ class FischAutoApp:
             except queue.Empty:
                 break
             if msg == "__REEL_COUNT__":
-                self.reel_label.config(text=f"Reel selesai: {self.reel_count}")
+                self.reel_label.config(text=f"Catch confirmed: {self.reel_count}")
             elif msg == "__NEEDS_CONFIRMATION__":
                 self.confirm_btn.config(state="normal")
                 self.root.deiconify()
