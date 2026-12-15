@@ -1,31 +1,33 @@
-# Fisch Multi-Rod Adaptive (experimental)
+# Fisch Multi-Rod Adaptive — Reel Stability Merge v1.0.1
 
-This branch keeps the macro separate from `main`. To download it, open this branch and use **Code → Download ZIP**.
+This release keeps the December 6 searchable rod selector and cast/reel state flow as its base, then replaces only the reel steering core with a bounded predictive controller.
 
-## Windows
+## What is preserved
+- Searchable rod name field and rod dropdown.
+- Existing rod catalog and profile display.
+- Original cast hold/timing and cast state machine.
+- F8 pause/resume and F9 stop.
+- Ordinary screen capture and mouse input only.
+
+## Reel steering change
+- Uses the detected fish marker and the live detected green-zone left/right edges from the original detector.
+- Applies bounded velocity prediction, exponential smoothing, a bar-relative deadband, and switch hysteresis.
+- Resilience profile tunes prediction and switch timing conservatively.
+- Resets controller memory on release so stale velocity does not carry into a new cast or after a lost marker.
+
+## Windows setup
 1. Extract the ZIP.
 2. Open `windows/`.
 3. Run `SETUP-DEPENDENCIES.bat` once.
 4. Run `START-FISCH-AUTO.bat`.
-5. Type part of your rod's name in **CARI ROD**, then choose it from **PILIH ROD**.
-6. F8 pauses/resumes; F9 stops.
+5. Search your rod name in `CARI ROD`, then select it in `PILIH ROD`.
+6. Keep Roblox visible and focused. F8 pauses/resumes; F9 stops.
 
-The Windows version uses desktop screen capture and ordinary mouse input only. It does not inject code into Roblox, read game memory, use executors, or bypass anti-cheat.
+## Test status and limitations
+- Controller unit tests and Python syntax checks are included.
+- The old screen detector and cast routine are preserved because the user reports that this version's cast works.
+- No live Fisch session was available for validation of the merged steering behavior. It is a targeted stability experiment, not a guarantee of uninterrupted catches or streak preservation.
+- Rod-stat entries remain the historical catalog's data and may need verification against current in-game stats.
+- This build does not implement passive/skill automation.
 
-## Rod catalog and small-bar detection
-- The searchable catalog currently contains 141 distinct rod names transcribed from the Fisch Wiki page/search results. The wiki reports 213 rods total, so this catalog is **not yet exhaustive**; rods not listed can use **Auto / Other Rod**.
-- Control and Resilience are filled only where the wiki result clearly exposes both values. Unknown values are deliberately left on the automatic screen-detection fallback rather than guessed.
-- The detector now accepts much narrower reel zones (down from a 16% screen-width minimum to an adaptive 3.5% threshold, with a 24 px floor). The controller also uses the detected bar's actual width for its deadband and a shorter prediction/switch interval, intended to make narrow bars less sluggish.
-- Rod stats help tune prediction and smoothing; they do not change the game's bar. Passives, baits, enchantments, mutations, UI scale and game updates may change what appears on screen.
-
-Sources:
-- [Fisch Wiki — Fishing Rods](https://fisch.wiki/wiki/fishing-rods/)
-- [Fisch Wiki — Stats](https://fisch.wiki/wiki/stats/)
-
-## Android
-`android/` contains the implementation plan only, not a working APK. Android needs a separate MediaProjection + Accessibility implementation and device testing. Do not treat the Android folder as an installable app yet.
-
-## Test status
-The GitHub branch contents were updated, but a full runtime test and live Fisch test have **not** been completed. The narrow-bar changes are a targeted fix, not a guarantee of perfect tracking, catches, streaks, or uninterrupted AFK operation.
-
-Use in accordance with Roblox and Fisch rules.
+Use in accordance with the game and platform rules.
